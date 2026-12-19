@@ -556,6 +556,20 @@ fn spawn_xray_log_pipe<R: tokio::io::AsyncRead + Unpin + Send + 'static>(
     });
 }
 
+async fn write_xray_config(path: &Path, json: &str) -> std::io::Result<()> {
+    let mut file = tokio::fs::OpenOptions::new()
+        .write(true).create_new(true).mode(0o600).open(path).await?;
+    let result = async {
+        file.write_all(json.as_bytes()).await?;
+        // Tokio can still have a pending write when write_all returns.
+        file.flush().await
+    }.await;
+    if result.is_err() {
+        let _ = tokio::fs::remove_file(path).await;
+    }
+    result
+}
+
 async fn run_xray_engine(
     log_tx: &mpsc::Sender<LogEntry>,
     cfg: &TunnelConfig,
@@ -652,14 +666,7 @@ async fn run_xray_engine(
 
     // 4. Write temporary configuration
     let config_path = format!("/tmp/netray_xray_{}.json", std::process::id());
-    // Never follow a pre-existing /tmp symlink or expose server credentials to other users.
-    let mut config_file = tokio::fs::OpenOptions::new()
-        .write(true).create_new(true).mode(0o600).open(&config_path).await?;
-    if let Err(error) = config_file.write_all(config_json.as_bytes()).await {
-        let _ = tokio::fs::remove_file(&config_path).await;
-        return Err(error.into());
-    }
-    drop(config_file);
+    write_xray_config(Path::new(&config_path), &config_json).await?;
 
     let is_root = is_running_as_root();
     let use_pkexec = cfg.enable_tun && !is_root && Path::new("/usr/bin/pkexec").exists();
@@ -860,6 +867,21 @@ exit "$status"
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn xray_config_is_private_complete_and_exclusive() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let path = std::env::temp_dir().join(format!("netray-config-{}.json", std::process::id()));
+        let contents = "x".repeat(128 * 1024);
+        write_xray_config(&path, &contents).await.unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        let error = write_xray_config(&path, "replacement").await.unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), contents);
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn test_tunnel_metrics_lifecycle() {
