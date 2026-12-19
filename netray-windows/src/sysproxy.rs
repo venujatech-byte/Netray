@@ -47,13 +47,16 @@ pub async fn enable_system_proxy(socks_port: u16, http_port: u16) -> Result<(), 
 }
 
 /// Disable Windows system-wide proxy and restore direct internet
-pub async fn disable_system_proxy() {
+pub async fn disable_system_proxy() -> Result<(), String> {
     let reg_path = r#"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings"#;
 
-    let _ = proxy_command("reg")
+    let output = proxy_command("reg")
         .args(["add", reg_path, "/v", "ProxyEnable", "/t", "REG_DWORD", "/d", "0", "/f"])
         .output()
-        .await;
+        .await.map_err(|error| format!("Could not disable system proxy: {error}"))?;
+    if !output.status.success() {
+        return Err(format!("Could not disable system proxy: {}", String::from_utf8_lossy(&output.stderr).trim()));
+    }
 
     let _ = proxy_command("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", "
@@ -69,6 +72,7 @@ pub async fn disable_system_proxy() {
         "])
         .output()
         .await;
+    Ok(())
 }
 
 #[cfg(test)]

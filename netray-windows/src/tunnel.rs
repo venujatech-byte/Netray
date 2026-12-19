@@ -140,8 +140,10 @@ pub async fn run_real_tunnel_worker(
     }
 
     if proxy_enabled {
-        crate::sysproxy::disable_system_proxy().await;
-        send_log(&log_tx, "SystemProxy", "System proxy disabled. Network restored.", LogLevel::Info).await;
+        match crate::sysproxy::disable_system_proxy().await {
+            Ok(()) => send_log(&log_tx, "SystemProxy", "System proxy disabled.", LogLevel::Info).await,
+            Err(error) => send_log(&log_tx, "SystemProxy", error, LogLevel::Error).await,
+        }
     }
 
     reset_tunnel_metrics();

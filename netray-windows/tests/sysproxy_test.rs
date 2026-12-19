@@ -26,11 +26,13 @@ async fn proxy_enables_last_and_stops_on_registry_failure() {
     env::remove_var("FAIL_KEY");
     fs::write(&calls, "").unwrap();
     sysproxy::enable_system_proxy(10808, 10809).await.unwrap();
-    sysproxy::disable_system_proxy().await;
+    sysproxy::disable_system_proxy().await.unwrap();
     assert_eq!(fs::read_to_string(calls).unwrap(), concat!(
         "ProxyServer http=127.0.0.1:10809;https=127.0.0.1:10809;socks=127.0.0.1:10808\n",
         "ProxyOverride <local>;localhost;127.0.0.1\n",
         "ProxyEnable 1\nProxyEnable 0\n",
     ));
+    env::set_var("FAIL_KEY", "ProxyEnable");
+    assert!(sysproxy::disable_system_proxy().await.is_err());
     fs::remove_dir_all(dir).unwrap();
 }
