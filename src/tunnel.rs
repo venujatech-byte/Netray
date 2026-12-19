@@ -863,7 +863,6 @@ exit "$status"
     }
 
     let _ = tokio::fs::remove_file(&config_path).await;
-    let _ = Command::new("pkill").args(["-f", &config_path]).output().await;
     if cfg.enable_tun {
         let _ = Command::new("ip").args(["link", "delete", "netray0"]).output().await;
     }
