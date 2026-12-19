@@ -448,16 +448,6 @@ pub fn apply_update_and_restart(
 
     #[cfg(target_os = "windows")]
     {
-        // Forcefully close any running xray.exe instances so binary and dll locks are released
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            let mut kill_cmd = std::process::Command::new("taskkill");
-            kill_cmd.creation_flags(0x08000000);
-            kill_cmd.args(["/F", "/T", "/IM", "xray.exe"]);
-            let _ = kill_cmd.output();
-        }
-
         // On Windows NTFS, a running .exe cannot be overwritten in-place,
         // but it CAN be renamed!
         let old_exe = current_exe.with_extension("old");

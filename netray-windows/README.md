@@ -10,7 +10,7 @@ Ultra-lightweight, high-performance V2Ray, VLess, and SSH tunneling client for W
   - Native WinTun adapter inbound support (`wintun.dll`) for complete system-wide traffic tunneling.
   - Split-tunneling whitelist: easily bypass specific apps (e.g. `chrome.exe`, `discord.exe`) or domains/URLs/IPs from the tunnel in both WinTun and Proxy modes.
   - Uses a bundled `xray.exe` beside Netray, or finds an existing core on PATH or in common install folders.
-  - Windows process supervision and clean termination (`taskkill /F /T /IM xray.exe`).
+  - Windows shutdown and updates stop only the Xray process started by Netray.
 - **Modern Iced GUI**:
   - Electric Blue accent palette tailored for Windows 10 and Windows 11 dark mode.
   - Zero-allocation vector SVG Lucide icons.

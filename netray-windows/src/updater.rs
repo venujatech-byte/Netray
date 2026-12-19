@@ -571,36 +571,6 @@ fn verify_authenticode_signature_if_signed(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Prepares system before installer execution:
-/// Cleanly stops core process and restores system proxy so no locks or adapter conflicts occur
-pub fn prepare_system_before_installer() {
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        // Kill xray.exe cores
-        let mut kill_cmd = std::process::Command::new("taskkill");
-        kill_cmd.creation_flags(0x08000000);
-        kill_cmd.args(["/F", "/T", "/IM", "xray.exe"]);
-        let _ = kill_cmd.output();
-
-        // Restore Windows Registry system proxy settings to avoid orphan proxy
-        let mut reg_cmd = std::process::Command::new("reg");
-        reg_cmd.creation_flags(0x08000000);
-        reg_cmd.args([
-            "add",
-            "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings",
-            "/v",
-            "ProxyEnable",
-            "/t",
-            "REG_DWORD",
-            "/d",
-            "0",
-            "/f",
-        ]);
-        let _ = reg_cmd.output();
-    }
-}
-
 /// Applies the update according to the detected install channel and exits the app
 pub fn apply_update_and_restart(
     installer_path: &Path,
@@ -626,8 +596,6 @@ pub fn apply_update_and_restart(
 
 /// Launches `msiexec.exe /i <file> /qb /l*v <log>` elevated and exits
 fn apply_msi_update(installer_path: &Path) -> Result<(), String> {
-    prepare_system_before_installer();
-
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
@@ -659,8 +627,6 @@ fn apply_msi_update(installer_path: &Path) -> Result<(), String> {
 
 /// Launches setup EXE with silent flags elevated and exits
 fn apply_exe_update(installer_path: &Path) -> Result<(), String> {
-    prepare_system_before_installer();
-
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;

@@ -742,6 +742,7 @@ pub struct NetrayApp {
     window_id: Option<iced::window::Id>,
     hidden_to_tray: bool,
     exit_after_stop: bool,
+    apply_after_stop: bool,
     tray_icon: Option<TrayIcon>,
     tray_connect_item: Option<MenuItem>,
     worker_active: bool,
@@ -858,7 +859,7 @@ pub enum Message {
     CheckForUpdates,
     UpdateCheckFinished(Result<Option<updater::ReleaseInfo>, String>),
     StartInAppUpgrade,
-    UpdateDownloadFinished(Result<std::path::PathBuf, String>),
+    UpdateDownloadFinished(Result<(updater::ReleaseInfo, std::path::PathBuf), String>),
     ApplyUpdateAndRestart,
     DismissUpdateToast,
     CloseReleaseNotesModal,
@@ -1016,6 +1017,7 @@ impl NetrayApp {
             window_id: None,
             hidden_to_tray: false,
             exit_after_stop: false,
+            apply_after_stop: false,
             tray_icon: None,
             tray_connect_item: None,
             worker_active: false,
@@ -2153,6 +2155,9 @@ impl NetrayApp {
                         .take()
                         .map(iced::window::close)
                         .unwrap_or_else(Task::none)
+                } else if stopped && self.apply_after_stop {
+                    self.apply_after_stop = false;
+                    self.update_message(Message::ApplyUpdateAndRestart)
                 } else {
                     auto_task
                 }
@@ -2561,7 +2566,10 @@ impl NetrayApp {
                     };
                     self.push_log("Updater", format!("Downloading Netray v{} release artifact...", ver), LogLevel::Info);
                     Task::perform(
-                        updater::download_and_extract_update(info_clone),
+                        async move {
+                            let path = updater::download_and_extract_update(info_clone.clone()).await?;
+                            Ok((info_clone, path))
+                        },
                         Message::UpdateDownloadFinished,
                     )
                 } else {
@@ -2570,16 +2578,10 @@ impl NetrayApp {
             }
             Message::UpdateDownloadFinished(res) => {
                 match res {
-                    Ok(staged_binary) => {
-                        let ver = match &self.update_state {
-                            updater::UpdateState::Downloading { version, .. } => version.clone(),
-                            _ => "latest".to_string(),
-                        };
-                        self.push_log("Updater", format!("Update v{} downloaded & staged. Applying...", ver), LogLevel::Success);
-                        if let Err(e) = updater::apply_update_and_restart(&staged_binary, None) {
-                            self.push_log("Updater", format!("Failed to apply update: {}", e), LogLevel::Error);
-                            self.update_state = updater::UpdateState::Error(e);
-                        }
+                    Ok((info, staged_binary)) => {
+                        self.push_log("Updater", format!("Update v{} downloaded and staged.", info.version), LogLevel::Success);
+                        self.update_state = updater::UpdateState::Downloaded { info, staged_binary };
+                        return self.update_message(Message::ApplyUpdateAndRestart);
                     }
                     Err(e) => {
                         self.push_log("Updater", format!("Update download failed: {}", e), LogLevel::Error);
@@ -2589,8 +2591,19 @@ impl NetrayApp {
                 Task::none()
             }
             Message::ApplyUpdateAndRestart => {
+                if self.worker_active && self.tunnel_mode == TunnelMode::V2RayXray
+                    && matches!(self.update_state, updater::UpdateState::Downloaded { .. } | updater::UpdateState::ReadyToRestart { .. })
+                {
+                    self.user_stopped = true;
+                    self.apply_after_stop = true;
+                    if let Some(stop) = self.stop_signal.take() {
+                        let _ = stop.send(());
+                    }
+                    return Task::none();
+                }
                 if let updater::UpdateState::Downloaded { staged_binary, .. } = &self.update_state {
                     if let Err(e) = updater::apply_update_and_restart(staged_binary, None) {
+                        self.push_log("Updater", format!("Failed to apply update: {e}"), LogLevel::Error);
                         self.update_state = updater::UpdateState::Error(e);
                     }
                 }
@@ -5458,6 +5471,26 @@ impl NetrayApp {
 #[cfg(test)]
 mod performance_tests {
     use super::*;
+
+    #[test]
+    fn update_waits_for_xray_cleanup() {
+        let (mut app, _) = NetrayApp::from_saved(storage::AppData::default());
+        app.tunnel_mode = TunnelMode::V2RayXray;
+        app.worker_active = true;
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        app.stop_signal = Some(tx);
+        app.update_state = updater::UpdateState::ReadyToRestart { version: "test".into() };
+        let _ = app.update_message(Message::ApplyUpdateAndRestart);
+        assert_eq!(rx.try_recv(), Ok(()));
+        assert!(app.worker_active && app.user_stopped && app.apply_after_stop);
+        // Drop the staged update so this test cannot launch an installer.
+        app.update_state = updater::UpdateState::Idle;
+        let _ = app.update_message(Message::NewLog(LogEntry::new(
+            "Supervisor", "Tunnel is offline.", LogLevel::Info,
+        )));
+        assert!(!app.worker_active && !app.apply_after_stop);
+        assert_eq!(app.reconnect_attempts, 0);
+    }
 
     #[test]
     fn xray_startup_has_one_verification_owner() {

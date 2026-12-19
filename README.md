@@ -15,7 +15,7 @@ Netray is available with first-class native support for both **Linux** and **Win
 - **[Netray Windows](file:///home/venujasilva/Documents/Coding/Netray/netray-windows/README.md)**:
   - Full transparent system routing via **WinTun** driver (`wintun.dll`).
   - Windows Registry system proxy automation (`Internet Settings`) with WinINet live notification.
-  - Windows process supervision via `taskkill /F /T`.
+  - Windows shutdown and updates stop only the Xray process started by Netray.
   - Native `%APPDATA%\Netray` persistence and portable mode support.
   - Automated launchers (`scripts/run.ps1`, `scripts/run.bat`).
 
