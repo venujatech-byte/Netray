@@ -875,6 +875,7 @@ pub struct NetrayApp {
     pub enable_sysproxy: bool,
     pub whitelist_apps: String,
     pub whitelist_urls: String,
+    bypass_draft: Option<String>,
     pub available_apps: Vec<apps::AppPreset>,
     pub selected_app_preset: Option<apps::AppPreset>,
     pub public_ip: Option<String>,
@@ -1021,6 +1022,7 @@ pub enum Message {
     ToggleSysProxy(bool),
     WhitelistAppsChanged(String),
     WhitelistUrlsChanged(String),
+    SaveBypassRules,
     PickAppSelected(apps::AppPreset),
     BrowseAppExecutable,
     AppExecutablePicked(Option<String>),
@@ -1166,6 +1168,7 @@ impl NetrayApp {
             enable_sysproxy: saved.enable_sysproxy,
             whitelist_apps: saved.whitelist_apps,
             whitelist_urls: saved.whitelist_urls,
+            bypass_draft: None,
             available_apps: apps::discover_installed_linux_apps(),
             selected_app_preset: None,
             public_ip: None,
@@ -1539,6 +1542,7 @@ impl NetrayApp {
                     | Message::LocalSocksPortChanged(_)
                     | Message::WhitelistAppsChanged(_)
                     | Message::WhitelistUrlsChanged(_)
+                    | Message::SaveBypassRules
                     | Message::ToggleKeepAlive(_)
                     | Message::ToggleOnlineHost(_)
                     | Message::ToggleSplit(_)
@@ -2310,8 +2314,14 @@ impl NetrayApp {
                 Task::none()
             }
             Message::WhitelistUrlsChanged(val) => {
-                self.whitelist_urls = val;
-                self.save_current_state();
+                self.bypass_draft = (val != self.whitelist_urls).then_some(val);
+                Task::none()
+            }
+            Message::SaveBypassRules => {
+                if let Some(draft) = self.bypass_draft.take() {
+                    self.whitelist_urls = draft;
+                    self.save_current_state();
+                }
                 Task::none()
             }
             Message::PickAppSelected(preset) => {
@@ -5478,6 +5488,11 @@ impl NetrayApp {
                 .into()
         };
 
+        let rules_text = if locked { &self.whitelist_urls } else {
+            self.bypass_draft.as_deref().unwrap_or(&self.whitelist_urls)
+        };
+        let (mut rules, ips) = v2ray::parse_whitelist_domains_and_ips(rules_text);
+        rules.extend(ips);
         let whitelist_urls_input: Element<'_, Message> = if locked {
             container(
                 text(if self.whitelist_urls.is_empty() { "No domain whitelist configured" } else { &self.whitelist_urls })
@@ -5497,7 +5512,7 @@ impl NetrayApp {
             .width(Length::Fill)
             .into()
         } else {
-            modern_text_input("e.g. *.internal.net, 10.0.0.0/8, https://work.com", &self.whitelist_urls, is_dark_active)
+            modern_text_input("e.g. *.internal.net, 10.0.0.0/8", rules_text, is_dark_active)
                 .style(move |_, status| settings_ui::input(is_dark_active, status))
                 .on_input(Message::WhitelistUrlsChanged)
                 .width(Length::Fill)
@@ -5516,7 +5531,7 @@ impl NetrayApp {
                     },
                 ]
                 .align_y(Alignment::Center),
-                text("Traffic from these applications and URLs/domains will bypass the proxy tunnel and connect directly. Active in both TUN and System Proxy modes.")
+                text("Traffic from these applications and domains will bypass the proxy tunnel and connect directly. Active in both TUN and System Proxy modes.")
                     .size(12)
                     .color(muted),
                 Space::with_height(10),
@@ -5528,11 +5543,16 @@ impl NetrayApp {
                     .size(11)
                     .color(muted),
                 Space::with_height(8),
-                text("Whitelist URLs & Domains:").size(13).color(accent),
+                text("Domain and IP bypass").size(13).color(accent),
                 whitelist_urls_input,
-                text("Comma or newline-separated URLs, domains, wildcards (*.site.com), or IP CIDRs.")
-                    .size(11)
-                    .color(muted),
+                text("A URL bypasses its entire domain and subdomains. Paths are ignored. Use full:example.org for an exact host.")
+                    .size(12).color(muted),
+                text(if rules.is_empty() { "No bypass rules".into() } else {
+                    format!("Direct traffic · {}", rules.join(", "))
+                }).size(12),
+                button(text("Save bypass rules")).on_press_maybe(
+                    (!locked && self.bypass_draft.is_some()).then_some(Message::SaveBypassRules)
+                ),
             ]
             .spacing(6)
             .width(Length::Fill)
@@ -5867,6 +5887,17 @@ impl NetrayApp {
 #[cfg(test)]
 mod performance_tests {
     use super::*;
+
+    #[test]
+    fn url_bypass_waits_for_review() {
+        let (mut app, _) = NetrayApp::from_saved(storage::AppData::default());
+        let previous = app.whitelist_urls.clone();
+        let _ = app.update_message(Message::WhitelistUrlsChanged("https://example.org/path".into()));
+        assert_eq!(app.whitelist_urls, previous);
+        assert_eq!(v2ray::parse_whitelist_domains_and_ips(app.bypass_draft.as_ref().unwrap()).0, ["domain:example.org"]);
+        let _ = app.update_message(Message::SaveBypassRules);
+        assert_eq!(storage::load_data().whitelist_urls, "https://example.org/path");
+    }
 
     #[test]
     fn update_waits_for_xray_cleanup() {
