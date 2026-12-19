@@ -279,6 +279,7 @@ pub fn parse_whitelist_domains_and_ips(raw: &str) -> (Vec<String>, Vec<String>) 
 /// whitespace, commas, semicolons, quotes, and newlines.
 pub fn parse_whitelist_processes(raw: &str) -> Vec<String> {
     let mut processes = Vec::new();
+    let mut seen = std::collections::HashSet::new();
 
     for token in raw.split(|c| c == ',' || c == ';' || c == '\n' || c == '\r' || c == '\t') {
         let trimmed = token.trim().trim_matches(&['"', '\'', '`'][..]).trim();
@@ -296,7 +297,7 @@ pub fn parse_whitelist_processes(raw: &str) -> Vec<String> {
         };
 
         let file_name = file_name.trim();
-        if !file_name.is_empty() && !processes.contains(&file_name.to_string()) {
+        if !file_name.is_empty() && seen.insert(file_name) {
             processes.push(file_name.to_string());
         }
     }
@@ -2536,6 +2537,7 @@ mod tests {
         assert!(ips.contains(&"geoip:private".to_string()));
 
         let proc_input = "\"curl\"; '/usr/bin/firefox'\t`discord.exe`\nslack";
+        assert_eq!(parse_whitelist_processes("curl,firefox,/bin/curl,firefox"), ["curl", "firefox"]);
         let procs = parse_whitelist_processes(proc_input);
         assert_eq!(procs, vec!["curl", "firefox", "discord.exe", "slack"]);
     }
