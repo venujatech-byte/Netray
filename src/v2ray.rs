@@ -613,16 +613,8 @@ pub fn parse_ifconfig_output(raw: &str) -> Result<String, String> {
     }
 }
 
-/// Assemble full Xray configuration containing inbounds (SOCKS5, HTTP, optional TUN), outbounds, and logging
-fn assemble_xray_config(
-    primary_outbound: Value,
-    socks_port: u16,
-    http_port: u16,
-    enable_tun: bool,
-    whitelist_apps: &str,
-    whitelist_urls: &str,
-) -> Value {
-    let inbounds = vec![
+fn local_inbounds(socks_port: u16, http_port: u16) -> Vec<Value> {
+    vec![
         json!({
             "tag": "socks-in",
             "port": socks_port,
@@ -647,8 +639,19 @@ fn assemble_xray_config(
                 "destOverride": ["http", "tls"]
             }
         }),
-    ];
+    ]
+}
 
+/// Assemble full Xray configuration containing inbounds (SOCKS5, HTTP, optional TUN), outbounds, and logging
+fn assemble_xray_config(
+    primary_outbound: Value,
+    socks_port: u16,
+    http_port: u16,
+    enable_tun: bool,
+    whitelist_apps: &str,
+    whitelist_urls: &str,
+) -> Value {
+    let inbounds = local_inbounds(socks_port, http_port);
     let primary_tag = primary_outbound["tag"]
         .as_str()
         .unwrap_or("proxy")
@@ -826,19 +829,12 @@ fn configure_tun(
 
     // 2. Direct whitelist routing rules (for bypassed apps, domains, and IPs)
     let whitelist_rules = build_whitelist_routing_rules(whitelist_apps, whitelist_urls);
-    let mut insert_idx = 1;
-    for rule in whitelist_rules {
-        rules.insert(insert_idx, rule);
-        insert_idx += 1;
-    }
+    rules.splice(1..1, whitelist_rules);
 
     // 3. Fallback: all remaining traffic from TUN goes to primary proxy outbound
-    rules.insert(
-        insert_idx,
-        json!({
-            "type": "field", "inboundTag": [tag], "outboundTag": primary_tag
-        }),
-    );
+    rules.push(json!({
+        "type": "field", "inboundTag": [tag], "outboundTag": primary_tag
+    }));
     Ok(())
 }
 
@@ -861,13 +857,17 @@ fn handle_json_config(
         }
     }
 
-    // If it already has inbounds and outbounds, ensure loglevel is present
-    if parsed.get("inbounds").is_some() && parsed.get("outbounds").is_some() {
+    if parsed.get("outbounds").is_some() {
+        if parsed.get("inbounds").is_none() {
+            parsed["inbounds"] = Value::Array(local_inbounds(socks_port, http_port));
+        }
         if parsed.get("log").is_none() {
             parsed["log"] = json!({ "loglevel": "info", "access": "" });
         }
-        let whitelist_rules = build_whitelist_routing_rules(whitelist_apps, whitelist_urls);
-        if !whitelist_rules.is_empty() {
+        if enable_tun {
+            configure_tun(&mut parsed, whitelist_apps, whitelist_urls)?;
+        } else if !whitelist_apps.is_empty() || !whitelist_urls.is_empty() {
+            let whitelist_rules = build_whitelist_routing_rules(whitelist_apps, whitelist_urls);
             let routing = parsed
                 .as_object_mut()
                 .ok_or("Xray config must be an object")?
@@ -879,28 +879,7 @@ fn handle_json_config(
                 }
             }
         }
-        if enable_tun {
-            configure_tun(&mut parsed, whitelist_apps, whitelist_urls)?;
-        }
         return serde_json::to_string_pretty(&parsed)
-            .map_err(|e| format!("Serialization error: {}", e));
-    }
-
-    // If it has outbounds but no inbounds, add standard inbounds
-    if let Some(outbounds) = parsed.get("outbounds") {
-        let mut full = assemble_xray_config(
-            json!({}),
-            socks_port,
-            http_port,
-            false,
-            whitelist_apps,
-            whitelist_urls,
-        );
-        full["outbounds"] = outbounds.clone();
-        if enable_tun {
-            configure_tun(&mut full, whitelist_apps, whitelist_urls)?;
-        }
-        return serde_json::to_string_pretty(&full)
             .map_err(|e| format!("Serialization error: {}", e));
     }
 
@@ -2432,6 +2411,22 @@ mod tests {
                 "Xray validation should succeed with TUN: {:?}",
                 res
             );
+        }
+    }
+
+    #[test]
+    fn imported_tun_rules_precede_fallback() {
+        let mut profile = json!({
+            "outbounds": [{"tag":"proxy","protocol":"vless"},{"tag":"deny","protocol":"blackhole"}],
+            "routing": {"rules":[{"type":"field","domain":["domain:example.org"],"outboundTag":"deny"}]}
+        });
+        for _ in 0..2 {
+            let generated = handle_json_config(&profile.to_string(), 10808, 10809, true, "curl", "").unwrap();
+            let config: Value = serde_json::from_str(&generated).unwrap();
+            let rules = config["routing"]["rules"].as_array().unwrap();
+            let tags: Vec<_> = rules.iter().map(|r| r["outboundTag"].as_str().unwrap()).collect();
+            assert_eq!(tags, ["netray-dns", "direct", "deny", "proxy"]);
+            profile["inbounds"] = json!([]);
         }
     }
 
