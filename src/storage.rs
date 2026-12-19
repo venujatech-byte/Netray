@@ -215,19 +215,9 @@ pub fn get_config_path() -> PathBuf {
     get_config_dir().join("config.json")
 }
 
-pub fn load_data() -> AppData {
-    let path = get_config_path();
-    if path.exists() {
-        if let Ok(content) = fs::read_to_string(&path) {
-            if let Ok(data) = serde_json::from_str::<AppData>(&content) {
-                return data;
-            }
-        }
-    }
-    let default_data = AppData::default();
-    let _ = save_data(&default_data);
-    default_data
-}
+#[path = "profile_io.rs"]
+mod profile_io;
+pub use profile_io::{load_data, save_state_ref, try_load_data};
 
 #[derive(Serialize)]
 pub struct AppDataRef<'a> {
@@ -298,18 +288,6 @@ impl AppData {
             logs_enabled: self.logs_enabled,
         }
     }
-}
-
-pub fn save_state_ref(data: &AppDataRef<'_>) -> Result<PathBuf, String> {
-    let path = get_config_path();
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let json_str = serde_json::to_string_pretty(data)
-        .map_err(|e| format!("Failed to serialize config: {}", e))?;
-    fs::write(&path, json_str)
-        .map_err(|e| format!("Failed to write config to {}: {}", path.display(), e))?;
-    Ok(path)
 }
 
 pub fn save_data(data: &AppData) -> Result<PathBuf, String> {

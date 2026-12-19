@@ -898,6 +898,8 @@ pub struct NetrayApp {
     hidden_to_tray: bool,
     exit_after_stop: bool,
     apply_after_stop: bool,
+    storage_error: Option<String>,
+    profiles_unreadable: bool,
     tray_icon: Option<TrayIcon>,
     tray_connect_item: Option<MenuItem>,
     worker_active: bool,
@@ -1053,7 +1055,11 @@ pub enum Message {
 
 impl NetrayApp {
     fn new() -> (Self, Task<Message>) {
-        let (mut app, _) = Self::from_saved(storage::load_data());
+        let loaded = storage::try_load_data();
+        let error = loaded.as_ref().err().cloned();
+        let (mut app, _) = Self::from_saved(loaded.unwrap_or_default());
+        app.profiles_unreadable = error.is_some();
+        app.storage_error = error;
         let task = app.show_window();
         (app, task)
     }
@@ -1180,6 +1186,8 @@ impl NetrayApp {
             hidden_to_tray: false,
             exit_after_stop: false,
             apply_after_stop: false,
+            storage_error: None,
+            profiles_unreadable: false,
             tray_icon: None,
             tray_connect_item: None,
             worker_active: false,
@@ -1303,7 +1311,8 @@ impl NetrayApp {
         }
     }
 
-    fn save_current_state(&self) -> Result<std::path::PathBuf, String> {
+    fn save_current_state(&mut self) {
+        if self.profiles_unreadable { return; }
         let mode_str = format!("{:?}", self.tunnel_mode);
         let app_ref = storage::AppDataRef {
             v2ray_profiles: &self.v2ray_profiles,
@@ -1337,7 +1346,7 @@ impl NetrayApp {
             auto_check_updates: self.auto_check_updates,
             logs_enabled: self.logs_enabled,
         };
-        storage::save_state_ref(&app_ref)
+        self.storage_error = storage::save_state_ref(&app_ref).err();
     }
 
     fn push_log(&mut self, source: &str, message: impl Into<String>, level: LogLevel) {
@@ -1599,7 +1608,7 @@ impl NetrayApp {
             }
             Message::TunnelModeChanged(mode) => {
                 self.tunnel_mode = mode;
-                let _ = self.save_current_state();
+                self.save_current_state();
                 Task::none()
             }
             Message::SelectProfileIndex(idx) => {
@@ -1641,7 +1650,7 @@ impl NetrayApp {
                 if let Some(p) = self.v2ray_profiles.iter().find(|p| p.id == id) {
                     self.v2ray_uri_or_json = p.config.clone();
                     self.active_profile_id = Some(id);
-                    let _ = self.save_current_state();
+                    self.save_current_state();
                 }
                 Task::none()
             }
@@ -1938,7 +1947,7 @@ impl NetrayApp {
                 self.active_profile_id = Some(id);
                 self.v2ray_uri_or_json = config;
                 self.sync_profile_display_cache();
-                let _ = self.save_current_state();
+                self.save_current_state();
                 if is_new {
                     self.push_log(
                         "Config",
@@ -1958,7 +1967,7 @@ impl NetrayApp {
             }
             Message::ToggleInstantImport(v) => {
                 self.instant_import = v;
-                let _ = self.save_current_state();
+                self.save_current_state();
                 Task::none()
             }
             Message::ToggleRunAtStartup(v) => {
@@ -1982,7 +1991,7 @@ impl NetrayApp {
                         LogLevel::Info,
                     );
                 }
-                let _ = self.save_current_state();
+                self.save_current_state();
                 Task::none()
             }
             Message::ToggleConnectAtStartup(v) => {
@@ -2000,7 +2009,7 @@ impl NetrayApp {
                         LogLevel::Info,
                     );
                 }
-                let _ = self.save_current_state();
+                self.save_current_state();
                 Task::none()
             }
             Message::DismissStartupConnectPrompt => {
@@ -2049,7 +2058,7 @@ impl NetrayApp {
                         self.tunnel_mode = TunnelMode::V2RayXray;
 
                         self.sync_profile_display_cache();
-                        let _ = self.save_current_state();
+                        self.save_current_state();
                         self.push_log(
                             "Clipboard",
                             format!("Imported and activated '{}'.", node_name),
@@ -2083,7 +2092,7 @@ impl NetrayApp {
                             self.tunnel_mode = TunnelMode::V2RayXray;
 
                             self.sync_profile_display_cache();
-                            let _ = self.save_current_state();
+                            self.save_current_state();
                             self.push_log(
                                 "Clipboard",
                                 format!("Imported and activated '{}'.", node_name),
@@ -2131,7 +2140,7 @@ impl NetrayApp {
                         .map(|profile| profile.config.clone()).unwrap_or_default();
                 }
                 self.profile_count_label = format!("{} profiles", self.v2ray_profiles.len());
-                let _ = self.save_current_state();
+                self.save_current_state();
                 Task::none()
             }
             Message::ValidateV2RayConfig => {
@@ -2233,7 +2242,7 @@ impl NetrayApp {
                         }
 
                         self.sync_profile_display_cache();
-                        let _ = self.save_current_state();
+                        self.save_current_state();
 
                         let msg = format!("Imported {} profile(s) from '{}'.", count, file_name);
                         self.push_log("Import", &msg, LogLevel::Success);
@@ -2267,7 +2276,7 @@ impl NetrayApp {
                 );
                 self.active_profile_id = Some(id);
                 self.sync_profile_display_cache();
-                let _ = self.save_current_state();
+                self.save_current_state();
                 self.push_log("Config", "Loaded Netray VLESS node.", LogLevel::Info);
                 Task::none()
             }
@@ -2276,7 +2285,7 @@ impl NetrayApp {
                     return Task::none();
                 }
                 self.enable_tun = v;
-                let _ = self.save_current_state();
+                self.save_current_state();
                 Task::none()
             }
             Message::ToggleSysProxy(v) => {
@@ -2284,25 +2293,25 @@ impl NetrayApp {
                     return Task::none();
                 }
                 self.enable_sysproxy = v;
-                let _ = self.save_current_state();
+                self.save_current_state();
                 Task::none()
             }
             Message::WhitelistAppsChanged(val) => {
                 self.whitelist_apps = val;
                 self.refresh_app_chips();
-                let _ = self.save_current_state();
+                self.save_current_state();
                 Task::none()
             }
             Message::WhitelistUrlsChanged(val) => {
                 self.whitelist_urls = val;
-                let _ = self.save_current_state();
+                self.save_current_state();
                 Task::none()
             }
             Message::PickAppSelected(preset) => {
                 self.whitelist_apps = apps::add_app_to_whitelist(&self.whitelist_apps, &preset.executable);
                 self.selected_app_preset = None;
                 self.refresh_app_chips();
-                let _ = self.save_current_state();
+                self.save_current_state();
                 Task::none()
             }
             Message::BrowseAppExecutable => {
@@ -2312,14 +2321,14 @@ impl NetrayApp {
                 if let Some(bin) = maybe_bin {
                     self.whitelist_apps = apps::add_app_to_whitelist(&self.whitelist_apps, &bin);
                     self.refresh_app_chips();
-                    let _ = self.save_current_state();
+                    self.save_current_state();
                 }
                 Task::none()
             }
             Message::RemoveWhitelistApp(app_name) => {
                 self.whitelist_apps = apps::remove_app_from_whitelist(&self.whitelist_apps, &app_name);
                 self.refresh_app_chips();
-                let _ = self.save_current_state();
+                self.save_current_state();
                 Task::none()
             }
             Message::CheckPublicIp => {
@@ -2637,7 +2646,7 @@ impl NetrayApp {
                     format!("Theme appearance set to: {}", pref),
                     LogLevel::Info,
                 );
-                let _ = self.save_current_state();
+                self.save_current_state();
                 Task::none()
             }
             Message::CancelExit => {
@@ -2658,31 +2667,31 @@ impl NetrayApp {
                     "Automatic restart after tunnel exit disabled."
                 };
                 self.push_log("Supervisor", msg, LogLevel::Info);
-                let _ = self.save_current_state();
+                self.save_current_state();
                 Task::none()
             }
             Message::DnsServersChanged(value) => {
                 if self.config_locked() { return Task::none(); }
                 self.dns_servers = value;
-                let _ = self.save_current_state();
+                self.save_current_state();
                 Task::none()
             }
             Message::ToggleBypassLan(enabled) => {
                 if self.config_locked() { return Task::none(); }
                 self.bypass_lan = enabled;
-                let _ = self.save_current_state();
+                self.save_current_state();
                 Task::none()
             }
             Message::ToggleIpv6(enabled) => {
                 if self.config_locked() { return Task::none(); }
                 self.ipv6_enabled = enabled;
-                let _ = self.save_current_state();
+                self.save_current_state();
                 Task::none()
             }
             Message::ToggleAllowInsecureTls(enabled) => {
                 if self.is_running || self.worker_active { return Task::none(); }
                 self.allow_insecure_tls = enabled;
-                let _ = self.save_current_state();
+                self.save_current_state();
                 Task::none()
             }
             Message::ToggleConnectionDropNotifications(enabled) => {
@@ -2696,7 +2705,7 @@ impl NetrayApp {
                     },
                     LogLevel::Info,
                 );
-                let _ = self.save_current_state();
+                self.save_current_state();
                 Task::none()
             }
             Message::ToggleLogsEnabled(enabled) => {
@@ -2708,7 +2717,7 @@ impl NetrayApp {
                         self.push_log("Connection", "Tunnel connected.", LogLevel::Success);
                     }
                 }
-                let _ = self.save_current_state();
+                self.save_current_state();
                 Task::none()
             }
             Message::ReconnectCountdownTick => {
@@ -2868,7 +2877,7 @@ impl NetrayApp {
             }
             Message::ToggleAutoCheckUpdates(v) => {
                 self.auto_check_updates = v;
-                let _ = self.save_current_state();
+                self.save_current_state();
                 Task::none()
             }
             Message::ToggleTunnel => {
@@ -3035,7 +3044,7 @@ impl NetrayApp {
                             }
 
                             self.sync_profile_display_cache();
-                            let _ = self.save_current_state();
+                            self.save_current_state();
 
                             let summary = if count == 1 {
                                 imported_names.first().cloned().unwrap_or_else(|| "Node".to_string())
@@ -3213,6 +3222,9 @@ impl NetrayApp {
         .padding(8)
         .align_y(Alignment::Center);
         let mut main_col = column![titlebar];
+        if let Some(error) = &self.storage_error {
+            main_col = main_col.push(container(text(error.as_str()).size(14)).padding(8));
+        }
         if self.view_mode != ViewMode::SshSettings
             && !matches!(self.update_state, updater::UpdateState::Idle | updater::UpdateState::UpToDate(_))
         {
