@@ -17,40 +17,9 @@ pub struct DailyUsage {
     pub downloaded: u64,
 }
 
-static USAGE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-pub fn load_usage() -> Vec<DailyUsage> {
-    let _guard = USAGE_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    read_usage()
-}
-
-fn read_usage() -> Vec<DailyUsage> {
-    fs::read(get_config_dir().join("usage.json"))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
-}
-
-pub fn record_usage(uploaded: u64, downloaded: u64) -> Vec<DailyUsage> {
-    let _guard = USAGE_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let mut records = read_usage();
-    if uploaded == 0 && downloaded == 0 {
-        return records;
-    }
-    let date = chrono::Local::now().format("%Y-%m-%d").to_string();
-    let record = records.iter_mut().find(|record| record.date == date);
-    if let Some(record) = record {
-        record.uploaded = record.uploaded.saturating_add(uploaded);
-        record.downloaded = record.downloaded.saturating_add(downloaded);
-    } else {
-        records.push(DailyUsage { date, uploaded, downloaded });
-    }
-    records.sort_by(|a, b| b.date.cmp(&a.date));
-    if let Ok(bytes) = serde_json::to_vec(&records) {
-        let _ = fs::write(get_config_dir().join("usage.json"), bytes);
-    }
-    records
-}
+#[path = "usage.rs"]
+mod usage;
+pub use usage::{load_usage, record_usage, PendingUsage};
 
 pub fn format_bytes(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];

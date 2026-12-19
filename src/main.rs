@@ -814,6 +814,8 @@ pub struct NetrayApp {
     show_overflow_menu: bool,
     profile_sort: ProfileSort,
     usage_records: Vec<storage::DailyUsage>,
+    pending_usage: storage::PendingUsage,
+    usage_error: Option<String>,
     usage_date_filter: String,
     usage_stop_pending: bool,
     skip_final_usage_once: bool,
@@ -1111,6 +1113,8 @@ impl NetrayApp {
             show_overflow_menu: false,
             profile_sort: ProfileSort::Name,
             usage_records: storage::load_usage(),
+            pending_usage: storage::PendingUsage::default(),
+            usage_error: None,
             usage_date_filter: "All dates".to_string(),
             usage_stop_pending: false,
             skip_final_usage_once: false,
@@ -1314,6 +1318,16 @@ impl NetrayApp {
             let (id, task) = iced::window::open(window_settings());
             self.window_id = Some(id);
             task.map(Message::WindowOpened)
+        }
+    }
+
+    fn persist_usage(&mut self, uploaded: u64, downloaded: u64) {
+        match self.pending_usage.record(uploaded, downloaded) {
+            Ok(records) => {
+                self.usage_records = records;
+                self.usage_error = None;
+            }
+            Err(error) => self.usage_error = Some(format!("Usage could not be saved. Retrying automatically. {error}")),
         }
     }
 
@@ -1555,7 +1569,7 @@ impl NetrayApp {
             Message::SetViewMode(mode) => {
                 self.show_overflow_menu = false;
                 if mode == ViewMode::SshSettings {
-                    self.usage_records = storage::load_usage();
+                    self.persist_usage(0, 0);
                 }
                 self.view_mode = mode;
                 Task::none()
@@ -1570,6 +1584,7 @@ impl NetrayApp {
                 Task::none()
             }
             Message::UsageTick => {
+                if self.pending_usage.is_pending() { self.persist_usage(0, 0); }
                 if self.worker_active && self.tunnel_mode == TunnelMode::V2RayXray {
                     if self.usage_query_pending {
                         return Task::none();
@@ -1577,7 +1592,6 @@ impl NetrayApp {
                     self.usage_query_pending = true;
                     Task::perform(v2ray::query_xray_traffic(), Message::UsageUpdated)
                 } else {
-                    self.usage_records = storage::load_usage();
                     Task::none()
                 }
             }
@@ -1587,7 +1601,7 @@ impl NetrayApp {
             }
             Message::UsageUpdated(Ok((uploaded, downloaded))) => {
                 self.usage_query_pending = false;
-                self.usage_records = storage::record_usage(uploaded, downloaded);
+                self.persist_usage(uploaded, downloaded);
                 if self.usage_stop_pending {
                     self.usage_stop_pending = false;
                     if self.is_running {
@@ -3171,7 +3185,7 @@ impl NetrayApp {
             subscriptions
                 .push(iced::time::every(Duration::from_secs(1)).map(|_| Message::UptimeTick));
         }
-        if self.worker_active {
+        if self.worker_active || self.pending_usage.is_pending() {
             subscriptions.push(iced::time::every(Duration::from_secs(60)).map(|_| Message::UsageTick));
         }
         if let Some(notif) = &self.error_notification {
@@ -3246,6 +3260,9 @@ impl NetrayApp {
         .padding(8)
         .align_y(Alignment::Center);
         let mut main_col = column![titlebar];
+        if let Some(error) = &self.usage_error {
+            main_col = main_col.push(container(text(error.as_str()).size(14)).padding(8));
+        }
         if let Some(error) = &self.storage_error {
             main_col = main_col.push(container(text(error.as_str()).size(14)).padding(8));
         }
