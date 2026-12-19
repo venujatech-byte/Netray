@@ -10,7 +10,9 @@
 //! from the release manifest before execution.
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+#[path = "../../src/update_integrity.rs"]
+mod integrity;
+pub use integrity::{compute_file_sha256, verify_file_sha256};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -289,8 +291,7 @@ fn fetch_manifest_update(current_version: &str, channel: InstallChannel) -> Resu
     }
     let output = cmd
         .args([
-            "-sL",
-            "-f",
+            "-q", "--proto", "=https", "--proto-redir", "=https", "-fsL",
             "-m",
             "10",
             "-H",
@@ -337,6 +338,7 @@ pub fn parse_manifest_json(
         format!("Manifest contains no update package for platform '{platform_key}'")
     })?;
 
+    integrity::validate_digest(&asset.sha256)?;
     let asset_name = asset
         .url
         .split('/')
@@ -368,8 +370,7 @@ fn fetch_github_api_update(current_version: &str, channel: InstallChannel) -> Re
     }
     let output = cmd
         .args([
-            "-sL",
-            "-f",
+            "-q", "--proto", "=https", "--proto-redir", "=https", "-fsL",
             "-m",
             "10",
             "-H",
@@ -454,10 +455,10 @@ pub fn parse_github_api_release_for_channel(
         tag_name,
         release_name,
         release_notes,
+        expected_sha256: Some(integrity::github_digest(assets, &asset_name, &download_url)?),
         download_url,
         asset_name,
         published_at,
-        expected_sha256: None,
         channel,
     }))
 }
@@ -469,10 +470,10 @@ pub fn parse_github_api_release_for_channel(
 /// Downloads the channel-specific update installer and cryptographically verifies its SHA-256
 pub async fn download_and_extract_update(info: ReleaseInfo) -> Result<PathBuf, String> {
     tokio::task::spawn_blocking(move || {
-        let update_dir = std::env::temp_dir().join(format!("netray_update_{}", info.version));
-        let _ = std::fs::remove_dir_all(&update_dir);
-        std::fs::create_dir_all(&update_dir)
-            .map_err(|e| format!("Failed to create temp update dir: {e}"))?;
+        let expected_hash = info.expected_sha256.as_deref().ok_or("Missing installer digest")?;
+        integrity::validate_digest(expected_hash)?;
+        let staging = integrity::staging_dir(&info.asset_name, &info.download_url)?;
+        let update_dir = staging.path();
 
         let installer_path = update_dir.join(&info.asset_name);
 
@@ -486,8 +487,7 @@ pub async fn download_and_extract_update(info: ReleaseInfo) -> Result<PathBuf, S
         }
         let curl_status = curl_cmd
             .args([
-                "-sL",
-                "-f",
+                "-q", "--proto", "=https", "--proto-redir", "=https", "-fsL",
                 "-m",
                 "180",
                 "-o",
@@ -502,69 +502,32 @@ pub async fn download_and_extract_update(info: ReleaseInfo) -> Result<PathBuf, S
         }
 
         // 2. Cryptographic SHA-256 verification
-        if let Some(expected_hash) = &info.expected_sha256 {
-            verify_file_sha256(&installer_path, expected_hash)?;
-        }
+        verify_file_sha256(&installer_path, expected_hash)?;
 
-        // 3. Authenticode signature verification (if signed on Windows)
-        verify_authenticode_signature_if_signed(&installer_path)?;
+        // 3. Authenticode signature verification on Windows
+        verify_authenticode_signature(&installer_path)?;
 
+        let _ = staging.keep();
         Ok(installer_path)
     })
     .await
     .unwrap_or_else(|e| Err(format!("Download execution error: {e}")))
 }
 
-/// Computes the SHA-256 hex digest of a local file
-pub fn compute_file_sha256(path: &Path) -> Result<String, String> {
-    use std::io::Read;
-    let mut file = std::fs::File::open(path)
-        .map_err(|e| format!("Cannot open file for checksum calculation: {e}"))?;
-    let mut hasher = Sha256::new();
-    let mut buffer = [0u8; 65536];
-    loop {
-        let count = file.read(&mut buffer)
-            .map_err(|e| format!("Failed reading file for checksum: {e}"))?;
-        if count == 0 {
-            break;
-        }
-        hasher.update(&buffer[..count]);
-    }
-    Ok(format!("{:x}", hasher.finalize()))
-}
-
-/// Verifies that the file at `path` matches `expected_hex`.
-/// If the checksum does not match, the file is deleted immediately to prevent running tampered payload.
-pub fn verify_file_sha256(path: &Path, expected_hex: &str) -> Result<(), String> {
-    let actual_hash = compute_file_sha256(path)?;
-    if !actual_hash.eq_ignore_ascii_case(expected_hex.trim()) {
-        let _ = std::fs::remove_file(path);
-        return Err(format!(
-            "Integrity check failed: SHA-256 checksum mismatch!\nExpected: {}\nActual:   {}",
-            expected_hex.trim(),
-            actual_hash
-        ));
-    }
-    Ok(())
-}
-
-/// Verifies Authenticode digital signature on Windows if signed
-fn verify_authenticode_signature_if_signed(path: &Path) -> Result<(), String> {
+/// Verifies Authenticode digital signature on Windows
+fn verify_authenticode_signature(path: &Path) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
         let mut ps_cmd = std::process::Command::new("powershell");
         ps_cmd.creation_flags(0x08000000);
         let path_str = path.to_string_lossy().replace('\'', "''");
-        let script = format!("(Get-AuthenticodeSignature -FilePath '{}').Status.ToString()", path_str);
-        if let Ok(output) = ps_cmd.args(["-NoProfile", "-NonInteractive", "-Command", &script]).output() {
-            if output.status.success() {
-                let status = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                if status == "HashMismatch" || status == "BadDigest" {
-                    let _ = std::fs::remove_file(path);
-                    return Err(format!("Authenticode verification failed: signature is invalid ({status})"));
-                }
-            }
+        let script = format!("(Get-AuthenticodeSignature -LiteralPath '{}').Status.ToString()", path_str);
+        let output = ps_cmd.args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .output().map_err(|e| format!("Cannot verify installer signature: {e}"))?;
+        let status = String::from_utf8_lossy(&output.stdout);
+        if !output.status.success() || status.trim() != "Valid" {
+            return Err(format!("Installer requires a valid Authenticode signature ({})", status.trim()));
         }
     }
     let _ = path;
@@ -576,6 +539,7 @@ pub fn apply_update_and_restart(
     installer_path: &Path,
     pending_notes: Option<&crate::storage::PendingReleaseNotes>,
 ) -> Result<(), String> {
+    verify_authenticode_signature(installer_path)?;
     if let Some(notes) = pending_notes {
         let _ = crate::storage::save_pending_release_notes(notes);
     }
@@ -691,6 +655,20 @@ pub fn cleanup_stale_update_files() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn github_fallback_requires_digest() {
+        let mut release = serde_json::json!({"tag_name":"v9.0.0","assets":[{
+            "name":"netray-windows.msi",
+            "browser_download_url":"https://github.com/venujatech-byte/Netray/releases/download/v9.0.0/netray-windows.msi"
+        }]});
+        let parse = |value: &serde_json::Value| parse_github_api_release_for_channel(
+            &value.to_string(), "1.0.0", InstallChannel::Msi,
+        );
+        assert!(parse(&release).is_err());
+        release["assets"][0]["digest"] = serde_json::json!(format!("sha256:{}", "a".repeat(64)));
+        assert_eq!(parse(&release).unwrap().unwrap().expected_sha256, Some("a".repeat(64)));
+    }
 
     #[test]
     fn test_version_parsing() {

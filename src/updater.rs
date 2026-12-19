@@ -3,6 +3,8 @@
 //! Checks GitHub CI Releases for newer versions of Netray, notifies the user in UI,
 //! and provides one-click in-app download, staging, binary replacement, and application restart.
 
+#[path = "update_integrity.rs"]
+mod integrity;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -20,6 +22,7 @@ pub struct ReleaseInfo {
     pub release_name: String,
     pub release_notes: String,
     pub download_url: String,
+    pub expected_sha256: String,
     pub asset_name: String,
     pub published_at: String,
 }
@@ -82,6 +85,7 @@ pub fn parse_github_release_json(json_str: &str, target_os: &str) -> Result<Rele
         tag_name,
         release_name,
         release_notes,
+        expected_sha256: integrity::github_digest(assets, &asset_name, &download_url)?,
         download_url,
         asset_name,
         published_at,
@@ -174,7 +178,7 @@ pub async fn check_for_updates(current_version: &str) -> Result<Option<ReleaseIn
             }
             let output = cmd
                 .args([
-                    "-sL",
+                    "-q", "--proto", "=https", "--proto-redir", "=https", "-fsL",
                     "-m",
                     "10",
                     "-H",
@@ -208,10 +212,8 @@ pub async fn check_for_updates(current_version: &str) -> Result<Option<ReleaseIn
 /// Downloads and extracts the update package into a staging directory, returning the staged binary path.
 pub async fn download_and_extract_update(info: ReleaseInfo) -> Result<PathBuf, String> {
     tokio::task::spawn_blocking(move || {
-        let update_dir = std::env::temp_dir().join(format!("netray_update_{}", info.version));
-        let _ = std::fs::remove_dir_all(&update_dir);
-        std::fs::create_dir_all(&update_dir)
-            .map_err(|e| format!("Failed to create temp update dir: {e}"))?;
+        let staging = integrity::staging_dir(&info.asset_name, &info.download_url)?;
+        let update_dir = staging.path();
 
         let archive_path = update_dir.join(&info.asset_name);
 
@@ -225,8 +227,7 @@ pub async fn download_and_extract_update(info: ReleaseInfo) -> Result<PathBuf, S
         }
         let curl_status = curl_cmd
             .args([
-                "-sL",
-                "-f",
+                "-q", "--proto", "=https", "--proto-redir", "=https", "-fsL",
                 "-m",
                 "180",
                 "-o",
@@ -240,7 +241,9 @@ pub async fn download_and_extract_update(info: ReleaseInfo) -> Result<PathBuf, S
             return Err("Failed to download release archive from GitHub.".to_string());
         }
 
+        integrity::verify_file_sha256(&archive_path, &info.expected_sha256)?;
         if is_linux_package(&archive_path) {
+            let _ = staging.keep();
             return Ok(archive_path);
         }
 
@@ -273,6 +276,7 @@ pub async fn download_and_extract_update(info: ReleaseInfo) -> Result<PathBuf, S
         // 4. Also copy updated auxiliary assets (xray, geoip.dat, geosite.dat) next to the staged binary
         copy_auxiliary_assets(&extract_dir, &found_binary);
 
+        let _ = staging.keep();
         Ok(found_binary)
     })
     .await
@@ -483,8 +487,8 @@ pub fn apply_update_and_restart(
     {
         if is_linux_package(staged_binary) {
             let app_pid = std::process::id();
-            let helper_script = std::env::temp_dir().join(format!("netray_upgrade_{app_pid}.sh"));
-            let root_install_script = std::env::temp_dir().join(format!("netray_root_{app_pid}.sh"));
+            let helper_script = staged_binary.parent().ok_or("Missing staging directory")?.join(format!("netray_upgrade_{app_pid}.sh"));
+            let root_install_script = staged_binary.parent().ok_or("Missing staging directory")?.join(format!("netray_root_{app_pid}.sh"));
             std::fs::write(&root_install_script, generate_package_install_script(staged_binary))
                 .map_err(|e| format!("Failed to prepare package install script: {e}"))?;
             use std::os::unix::fs::PermissionsExt;
@@ -542,8 +546,8 @@ pub fn apply_update_and_restart(
                 .parent()
                 .ok_or("Staged binary has no parent directory")?;
 
-            let helper_script = std::env::temp_dir().join(format!("netray_upgrade_{}.sh", app_pid));
-            let root_install_script = std::env::temp_dir().join(format!("netray_root_{}.sh", app_pid));
+            let helper_script = staged_binary.parent().ok_or("Missing staging directory")?.join(format!("netray_upgrade_{}.sh", app_pid));
+            let root_install_script = staged_binary.parent().ok_or("Missing staging directory")?.join(format!("netray_root_{}.sh", app_pid));
 
             let root_script_content = generate_root_install_script(
                 staged_binary,
@@ -726,10 +730,12 @@ mod tests {
             "assets": [
                 {
                     "name": "netray-windows-0.1.26.zip",
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                     "browser_download_url": "https://github.com/venujatech-byte/Netray/releases/download/v0.1.26/netray-windows-0.1.26.zip"
                 },
                 {
                     "name": "netray-linux-linux-64-0.1.26.tar.gz",
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                     "browser_download_url": "https://github.com/venujatech-byte/Netray/releases/download/v0.1.26/netray-linux-linux-64-0.1.26.tar.gz"
                 }
             ]
@@ -752,10 +758,12 @@ mod tests {
             "assets": [
                 {
                     "name": "netray-windows-0.1.26.zip",
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                     "browser_download_url": "https://github.com/venujatech-byte/Netray/releases/download/v0.1.26/netray-windows-0.1.26.zip"
                 },
                 {
                     "name": "netray-linux-linux-64-0.1.26.tar.gz",
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                     "browser_download_url": "https://github.com/venujatech-byte/Netray/releases/download/v0.1.26/netray-linux-linux-64-0.1.26.tar.gz"
                 }
             ]
