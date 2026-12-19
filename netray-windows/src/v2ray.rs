@@ -1,3 +1,5 @@
+#[path = "../../src/link_transport.rs"]
+mod link_transport;
 #[path = "../../src/network_policy.rs"]
 mod network_policy;
 pub use network_policy::{apply_ipv6_policy, apply_lan_policy, apply_dns_policy};
@@ -463,6 +465,7 @@ fn extract_link_from_json(v: &Value, remark: &str, encoded_remark: &str) -> Opti
             if let Some(ws_path) = stream.get("wsSettings").and_then(|w| w.get("path")).and_then(|s| s.as_str()) {
                 query_params.push(format!("path={}", percent_encoding::utf8_percent_encode(ws_path, percent_encoding::NON_ALPHANUMERIC)));
             }
+            link_transport::append_query(stream, &mut query_params);
             let query_str = if query_params.is_empty() {
                 String::new()
             } else {
@@ -1775,7 +1778,7 @@ fn extract_stream_settings(query: &HashMap<String, String>, host: &str) -> Resul
         .cloned()
         .unwrap_or_default();
 
-    build_stream_settings(
+    let mut stream = build_stream_settings(
         network,
         security,
         &sni,
@@ -1788,7 +1791,9 @@ fn extract_stream_settings(query: &HashMap<String, String>, host: &str) -> Resul
         sid,
         &vcn,
         &pinned_cert,
-    )
+    )?;
+    link_transport::apply(&mut stream, query);
+    Ok(stream)
 }
 
 fn build_stream_settings(
