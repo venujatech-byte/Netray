@@ -11,6 +11,14 @@ pub fn set_enabled(enabled: bool) { ENABLED.store(enabled, Ordering::Relaxed); }
 pub fn enabled() -> bool { ENABLED.load(Ordering::Relaxed) }
 pub fn detailed() -> bool { enabled() && DETAILED.load(Ordering::Relaxed) }
 
+pub fn xray_log_config(detailed_logs: bool) -> serde_json::Value {
+    serde_json::json!({
+        "loglevel": if detailed_logs { "info" } else { "error" },
+        "access": if detailed_logs { "" } else { "none" },
+        "error": ""
+    })
+}
+
 pub fn is_connection_event(source: &str, message: &str) -> bool {
     (source == "Supervisor"
         && (message.starts_with("Tunnel ready ·")
@@ -47,6 +55,12 @@ pub fn resolve_process(port: u16, lookup: impl FnOnce(u16) -> Option<String>) ->
 #[cfg(test)]
 mod tests {
     use super::{is_connection_event, should_forward, should_store};
+
+    #[test]
+    fn disabled_logs_stop_core_access_output() {
+        assert_eq!(super::xray_log_config(false)["access"], "none");
+        assert_eq!(super::xray_log_config(true)["access"], "");
+    }
 
     #[test]
     fn disabled_logs_keep_only_lifecycle_entries_but_forward_state_signals() {
