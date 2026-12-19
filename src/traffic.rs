@@ -17,12 +17,7 @@ fn proxy_tags(config: &Value) -> HashSet<String> {
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|o| {
-            !matches!(
-                o["protocol"].as_str(),
-                Some("freedom" | "blackhole" | "dns" | "loopback" | "direct" | "block") | None
-            )
-        })
+        .filter(|o| super::readiness::is_proxy(o))
         .filter_map(|o| o["tag"].as_str().map(str::to_owned))
         .collect()
 }
@@ -36,7 +31,6 @@ pub async fn query_xray_traffic() -> Result<(u64, u64), String> {
     let server = format!("127.0.0.1:{}", super::xray_stats_port());
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
         command.creation_flags(0x08000000);
     }
     let output = command

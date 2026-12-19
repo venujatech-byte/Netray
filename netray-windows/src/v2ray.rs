@@ -1,3 +1,5 @@
+#[path = "../../src/readiness.rs"]
+pub mod readiness;
 #[path = "../../src/link_transport.rs"]
 mod link_transport;
 #[path = "../../src/network_policy.rs"]
@@ -519,10 +521,6 @@ pub async fn pin_proxy_dns(config: &mut Value) -> Result<(), String> {
 
 pub async fn ping_local_http_proxy(port: u16) -> Result<u128, String> {
     latency::ping_local_http_proxy(port).await
-}
-
-pub async fn wait_for_http_proxy(port: u16) -> Result<u128, String> {
-    latency::wait_for_http_proxy(port).await
 }
 
 pub async fn ping_profile(raw: &str, allow_insecure_tls: bool, dns: &str, ipv6: bool, override_dns: bool) -> Result<u128, String> {

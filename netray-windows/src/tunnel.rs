@@ -417,6 +417,8 @@ async fn run_xray_engine(
     crate::v2ray::apply_lan_policy(&mut logging_config, cfg.bypass_lan);
     crate::v2ray::apply_ipv6_policy(&mut logging_config, cfg.ipv6_enabled);
     logging_config["log"] = crate::log_activity::xray_log_config(crate::log_activity::enabled());
+    let reservation = crate::v2ray::readiness::prepare(&mut logging_config, http_port)?;
+    let probe_port = reservation.local_addr()?.port();
     crate::v2ray::set_traffic_outbounds(&logging_config);
     logging_config["stats"] = serde_json::json!({});
     if !logging_config["api"].is_object() {
@@ -464,6 +466,7 @@ async fn run_xray_engine(
     #[cfg(windows)]
     cmd.creation_flags(0x08000000);
 
+    drop(reservation);
     let mut child = cmd.spawn()?;
     if let Some(stdout) = child.stdout.take() {
         spawn_xray_log_pipe(stdout, log_tx.clone());
@@ -496,23 +499,11 @@ async fn run_xray_engine(
     send_log(
         log_tx,
         "Xray",
-        format!("Checking http://www.gstatic.com/generate_204 through HTTP proxy 127.0.0.1:{http_port}; connection requires HTTP 204."),
+        format!("Checking local HTTP port {http_port} and verifying the profile outbound over HTTPS."),
         LogLevel::Info,
-    )
-    .await;
-    let ping_ms = tokio::select! {
-        // Verification may fail during an outage; keep the same core and routes alive.
-        ms = async {
-            loop {
-                match crate::v2ray::wait_for_http_proxy(http_port).await {
-                    Ok(ms) => break ms,
-                    Err(error) => {
-                        send_log(log_tx, "Supervisor", format!("Connection not yet verified: {error}. Keeping Xray running; retrying in 30 seconds."), LogLevel::Warn).await;
-                        tokio::time::sleep(std::time::Duration::from_secs(30)).await;
-                    }
-                }
-            }
-        } => Some(ms),
+    ).await;
+    let verification = tokio::select! {
+        result = crate::v2ray::readiness::verify(http_port, probe_port, cfg.enable_tun) => Some(result),
         status = child.wait() => {
             match status {
                 Ok(status) => send_log(log_tx, "Error", format!("Xray exited before connection verification: {status}"), LogLevel::Error).await,
@@ -526,11 +517,13 @@ async fn run_xray_engine(
             None
         }
     };
-    if let Some(ms) = ping_ms {
-        send_log(log_tx, "Supervisor", format!("Tunnel ready · HTTP 204 through proxy in {ms} ms."), LogLevel::Success).await;
+    match &verification {
+        Some(Ok(ms)) => send_log(log_tx, "Supervisor", format!("Tunnel ready · HTTPS 204 through proxy in {ms} ms."), LogLevel::Success).await,
+        Some(Err(error)) => send_log(log_tx, "Supervisor", format!("Verification ended: {error}. Xray remains active. Disconnect and reconnect to retry."), LogLevel::Warn).await,
+        None => {}
     }
 
-    if ping_ms.is_some() { tokio::select! {
+    if verification.is_some() { tokio::select! {
         res = child.wait() => {
             match res {
                 Ok(status) => send_log(log_tx, "Xray", format!("Core process exited: {status}"), LogLevel::Warn).await,

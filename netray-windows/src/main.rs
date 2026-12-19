@@ -752,6 +752,7 @@ pub struct NetrayApp {
     tray_icon: Option<TrayIcon>,
     tray_connect_item: Option<MenuItem>,
     worker_active: bool,
+    verification_failed: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -1040,6 +1041,7 @@ impl NetrayApp {
             tray_icon: None,
             tray_connect_item: None,
             worker_active: false,
+            verification_failed: false,
         };
 
         let initial_task = if app.auto_check_updates && install_channel.allows_self_update() {
@@ -1055,6 +1057,10 @@ impl NetrayApp {
     }
 
     pub fn refresh_status_badge(&mut self) {
+        if self.worker_active && self.verification_failed && !self.user_stopped {
+            self.status_badge_text = "XRAY ACTIVE · UNVERIFIED".into();
+            return;
+        }
         if self.connection_error && !self.user_stopped && self.error_notification.is_none() {
             self.status_badge_text = "CONNECTING · CONNECTION ERROR".into();
             return;
@@ -1063,9 +1069,14 @@ impl NetrayApp {
             let uptime = format_uptime(
                 self.connected_at.map(|at| at.elapsed()).unwrap_or_default(),
             );
+            let status = if self.enable_tun && self.tunnel_mode == TunnelMode::V2RayXray {
+                "CONNECTED · TUN UP"
+            } else {
+                "CONNECTED"
+            };
             self.status_badge_text = self.ping_ms.map_or_else(
-                || format!("CONNECTED · {uptime}"),
-                |ms| format!("CONNECTED · {uptime} · {ms} ms"),
+                || format!("{status} · {uptime}"),
+                |ms| format!("{status} · {uptime} · {ms} ms"),
             );
             return;
         }
@@ -2132,11 +2143,17 @@ impl NetrayApp {
                 {
                     self.connection_error = true;
                 }
+                if entry.source == "Supervisor" && entry.message.starts_with("Verification ended:")
+                    && self.worker_active && !self.is_running && !self.user_stopped
+                {
+                    self.verification_failed = true;
+                    self.refresh_status_badge();
+                }
                 let ready_ping = (entry.source == "Supervisor")
                     .then(|| {
                         entry
                             .message
-                            .strip_prefix("Tunnel ready · HTTP 204 through proxy in ")
+                            .strip_prefix("Tunnel ready · HTTPS 204 through proxy in ")
                     })
                     .flatten()
                     .and_then(|value| value.strip_suffix(" ms."))
@@ -2145,6 +2162,7 @@ impl NetrayApp {
                     entry.source == "SSH" && entry.message == "SSH Authenticated successfully!";
                 if (ready_ping.is_some() || ssh_ready) && self.worker_active && !self.user_stopped {
                     self.is_running = true;
+                    self.verification_failed = false;
                     self.connection_error = false;
                     self.connected_at = Some(Instant::now());
                     self.ping_ms = ready_ping;
@@ -2176,6 +2194,7 @@ impl NetrayApp {
                 if stopped {
                     self.stop_signal = None;
                     self.worker_active = false;
+                    self.verification_failed = false;
                     self.refresh_status_badge();
                 }
 
@@ -5574,6 +5593,19 @@ mod performance_tests {
     }
 
     #[test]
+    fn exhausted_verification_keeps_core_without_claiming_ready() {
+        let (mut app, _) = NetrayApp::from_saved(storage::AppData::default());
+        app.worker_active = true;
+        app.tunnel_mode = TunnelMode::V2RayXray;
+        let _ = app.update_message(Message::NewLog(LogEntry::new("Supervisor","Verification ended: timed out",LogLevel::Warn)));
+        assert!(app.worker_active && !app.is_running);
+        assert!(app.status_badge_text.contains("UNVERIFIED"));
+        assert_eq!(app.reconnect_attempts, 0);
+        let _ = app.update_message(Message::ToggleTunnel);
+        assert!(app.user_stopped);
+    }
+
+    #[test]
     fn xray_startup_has_one_verification_owner() {
         let (mut app, _) = NetrayApp::from_saved(storage::AppData::default());
         app.tunnel_mode = TunnelMode::V2RayXray;
@@ -5606,7 +5638,7 @@ mod performance_tests {
         assert!(app.connected_at.is_none());
         let _ = app.update(Message::NewLog(LogEntry::new(
             "Supervisor",
-            "Tunnel ready · HTTP 204 through proxy in 73 ms.",
+            "Tunnel ready · HTTPS 204 through proxy in 73 ms.",
             LogLevel::Success,
         )));
         assert!(app.is_running);
@@ -5986,7 +6018,7 @@ mod performance_tests {
         assert_eq!(app.reconnect_attempts, 0);
         let _ = app.update_message(Message::NewLog(LogEntry::new("DNS", "resolved", LogLevel::Success)));
         assert!(!app.is_running, "DNS success is not tunnel readiness");
-        let _ = app.update_message(Message::NewLog(LogEntry::new("Supervisor", "Tunnel ready · HTTP 204 through proxy in 64 ms.", LogLevel::Success)));
+        let _ = app.update_message(Message::NewLog(LogEntry::new("Supervisor", "Tunnel ready · HTTPS 204 through proxy in 64 ms.", LogLevel::Success)));
         let connected_at = app.connected_at;
         for _ in 0..10 {
             let _ = app.update_message(Message::NewLog(LogEntry::new("Error", "Connection check failed: HTTP 503", LogLevel::Error)));
@@ -6016,7 +6048,7 @@ mod performance_tests {
         assert!(app.worker_active);
         let _ = app.update_message(Message::ToggleTunnel);
         assert!(app.user_stopped);
-        let _ = app.update_message(Message::NewLog(LogEntry::new("Supervisor", "Tunnel ready · HTTP 204 through proxy in 64 ms.", LogLevel::Success)));
+        let _ = app.update_message(Message::NewLog(LogEntry::new("Supervisor", "Tunnel ready · HTTPS 204 through proxy in 64 ms.", LogLevel::Success)));
         assert!(!app.is_running, "Late readiness must not undo Disconnect");
         let _ = app.update_message(Message::NewLog(LogEntry::new("Supervisor", "Tunnel is offline.", LogLevel::Warn)));
         assert!(!app.worker_active);

@@ -103,37 +103,6 @@ pub async fn ping_local_http_proxy(port: u16) -> Result<u128, String> {
         .map_err(|_| "Remote proxy check timed out after 10 seconds.".to_owned())?
 }
 
-pub async fn wait_for_http_proxy(port: u16) -> Result<u128, String> {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
-    let mut last_error = String::new();
-    while tokio::time::Instant::now() < deadline {
-        match TcpStream::connect(("127.0.0.1", port)).await {
-            Ok(stream) => {
-                match timeout(Duration::from_secs(4), response_latency(stream)).await {
-                    Ok(Ok(latency)) => return Ok(latency),
-                    Ok(Err(err)) => {
-                        last_error = err;
-                        tokio::time::sleep(Duration::from_millis(350)).await;
-                    }
-                    Err(_) => {
-                        last_error = "Remote HTTP check timed out.".to_string();
-                        tokio::time::sleep(Duration::from_millis(350)).await;
-                    }
-                }
-            }
-            Err(error) => {
-                last_error = format!("Xray HTTP proxy did not start on port {port}: {error}");
-                tokio::time::sleep(Duration::from_millis(150)).await;
-            }
-        }
-    }
-    Err(if last_error.is_empty() {
-        "Xray started, but the remote HTTP check timed out.".to_string()
-    } else {
-        last_error
-    })
-}
-
 async fn response_latency(mut stream: TcpStream) -> Result<u128, String> {
     let started = Instant::now();
     stream.write_all(b"GET http://www.gstatic.com/generate_204 HTTP/1.1\r\nHost: www.gstatic.com\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n")
@@ -271,24 +240,6 @@ mod tests {
             assert_eq!(result.is_ok(), complete);
             server.await.unwrap();
         }
-    }
-
-    #[tokio::test]
-    async fn startup_probe_waits_for_proxy_then_checks_remote_response() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let server = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            let mut request = [0; 512];
-            assert!(stream.read(&mut request).await.unwrap() > 0);
-            tokio::time::sleep(Duration::from_millis(60)).await;
-            stream
-                .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
-                .await
-                .unwrap();
-        });
-        assert!(wait_for_http_proxy(port).await.unwrap() >= 50);
-        server.await.unwrap();
     }
 
     #[tokio::test]

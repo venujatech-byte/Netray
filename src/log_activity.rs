@@ -22,6 +22,7 @@ pub fn xray_log_config(detailed_logs: bool) -> serde_json::Value {
 pub fn is_connection_event(source: &str, message: &str) -> bool {
     (source == "Supervisor"
         && (message.starts_with("Tunnel ready ·")
+            || message.starts_with("Verification ended:")
             || message == "Tunnel is offline."
             || message.starts_with("Tunnel stopped by user.")))
         || (source == "SSH" && message == "SSH Authenticated successfully!")
@@ -64,7 +65,7 @@ mod tests {
 
     #[test]
     fn disabled_logs_keep_only_lifecycle_entries_but_forward_state_signals() {
-        assert!(should_store(false, "Supervisor", "Tunnel ready · HTTP 204 through proxy in 9 ms."));
+        assert!(should_store(false, "Supervisor", "Tunnel ready · HTTPS 204 through proxy in 9 ms."));
         assert!(should_store(false, "Supervisor", "Tunnel is offline."));
         assert!(!should_store(false, "Xray", "app/dispatcher: taking detour [proxy]"));
         assert!(should_forward(false, "Xray", "connection failed", true));
