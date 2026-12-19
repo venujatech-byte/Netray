@@ -100,3 +100,25 @@ mod tests {
         .is_err());
     }
 }
+
+fn version(raw: &str) -> Option<semver::Version> {
+    let raw = raw.trim();
+    semver::Version::parse(raw.strip_prefix(['v', 'V']).unwrap_or(raw)).ok()
+}
+
+#[allow(dead_code)]
+pub fn parse_version(raw: &str) -> Option<(u64, u64, u64)> {
+    version(raw).map(|v| (v.major, v.minor, v.patch))
+}
+
+pub fn is_newer_version(remote: &str, local: &str) -> bool {
+    matches!((version(remote), version(local)), (Some(r), Some(l)) if r.cmp_precedence(&l).is_gt())
+}
+
+#[test]
+fn version_precedence() {
+    assert!(is_newer_version("v1.0.0", "1.0.0-rc.1"));
+    assert!(is_newer_version("1.0.0-rc.10", "1.0.0-rc.2"));
+    assert!(!is_newer_version("1.0.0+build", "1.0.0"));
+    assert!(!is_newer_version("2.0.0.1", "1.0.0"));
+}

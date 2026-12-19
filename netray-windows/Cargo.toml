@@ -12,6 +12,7 @@ name = "netray-windows"
 path = "src/main.rs"
 
 [dependencies]
+semver = "1"
 tempfile = "3"
 
 iced = { version = "0.13", default-features = false, features = ["tokio", "advanced", "svg", "tiny-skia", "wgpu"] }

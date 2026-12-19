@@ -131,23 +131,8 @@ pub fn clean_markdown_inline(line: &str) -> String {
     line.replace("**", "").replace("__", "").replace('`', "")
 }
 
-/// Parses a semver-like string ("2.0.1" or "v2.0.1") into (major, minor, patch).
-pub fn parse_version(v: &str) -> Option<(u64, u64, u64)> {
-    let clean = v.trim().trim_start_matches(|c| c == 'v' || c == 'V');
-    let mut parts = clean.split('.');
-    let major = parts.next()?.parse().ok()?;
-    let minor = parts.next()?.parse().ok()?;
-    let patch = parts.next()?.split('-').next()?.parse().ok()?;
-    Some((major, minor, patch))
-}
-
-/// Returns true if `remote` is strictly newer than `local`. Refuses downgrades.
-pub fn is_newer_version(remote: &str, local: &str) -> bool {
-    match (parse_version(remote), parse_version(local)) {
-        (Some(r), Some(l)) => r > l,
-        _ => false,
-    }
-}
+pub use integrity::parse_version;
+pub use integrity::is_newer_version;
 
 // ============================================================================
 // Channel Detection

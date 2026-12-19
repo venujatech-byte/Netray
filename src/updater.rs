@@ -40,23 +40,9 @@ pub enum UpdateState {
     Error(String),
 }
 
-/// Parses a semver-like string ("0.1.26" or "v0.1.26") into (major, minor, patch).
-pub fn parse_version(v: &str) -> Option<(u64, u64, u64)> {
-    let clean = v.trim().trim_start_matches(|c| c == 'v' || c == 'V');
-    let mut parts = clean.split('.');
-    let major = parts.next()?.parse().ok()?;
-    let minor = parts.next()?.parse().ok()?;
-    let patch = parts.next()?.split('-').next()?.parse().ok()?;
-    Some((major, minor, patch))
-}
-
-/// Returns true if `remote` is strictly newer than `local`.
-pub fn is_newer_version(remote: &str, local: &str) -> bool {
-    match (parse_version(remote), parse_version(local)) {
-        (Some(r), Some(l)) => r > l,
-        _ => false,
-    }
-}
+#[cfg(test)]
+use integrity::parse_version;
+pub use integrity::is_newer_version;
 
 /// Parses the JSON payload from GitHub releases/latest into a ReleaseInfo matching the current OS.
 pub fn parse_github_release_json(json_str: &str, target_os: &str) -> Result<ReleaseInfo, String> {
