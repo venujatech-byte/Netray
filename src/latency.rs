@@ -145,10 +145,14 @@ async fn response_latency(mut stream: TcpStream) -> Result<u128, String> {
         header.extend_from_slice(&buffer[..count]);
         if let Some(end) = header[start..].windows(4).position(|bytes| bytes == b"\r\n\r\n") {
             let header = &header[..start + end + 4];
-            let status = std::str::from_utf8(header)
-                .ok()
-                .and_then(|s| s.lines().next())
-                .and_then(|line| line.split_whitespace().nth(1));
+            let line = header.split(|&byte| byte == b'\r').next().unwrap_or_default();
+            let status = std::str::from_utf8(line).ok().and_then(|line| {
+                let mut fields = line.split(' ');
+                match fields.next()? {
+                    "HTTP/1.0" | "HTTP/1.1" => fields.next(),
+                    _ => None,
+                }
+            });
             return match status {
                 Some("204") => Ok(started.elapsed().as_millis()),
                 Some("503") => Err("Remote proxy server is unreachable or refused connection (HTTP 503)".into()),
@@ -230,12 +234,13 @@ mod tests {
 
     #[tokio::test]
     async fn headers_handle_fragmentation_eof_and_size_limit() {
-        for response in [
-            b"HTTP/1.1 204 No Content\r\n\r\n".to_vec(),
-            b"HTTP/1.1 204 No Content\r\n".to_vec(),
-            vec![b'x'; 8192],
+        for (response, complete) in [
+            (b"HTTP/1.1 204 No Content\r\n\r\n".to_vec(), true),
+            (b"HTTP/1.0 204 OK\r\nX-Test: \xff\r\n\r\n".to_vec(), true),
+            (b"invalid 204 OK\r\n\r\n".to_vec(), false),
+            (b"HTTP/1.1 204 No Content\r\n".to_vec(), false),
+            (vec![b'x'; 8192], false),
         ] {
-            let complete = response.ends_with(b"\r\n\r\n");
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let address = listener.local_addr().unwrap();
             let server = tokio::spawn(async move {
