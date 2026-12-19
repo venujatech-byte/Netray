@@ -29,12 +29,29 @@ native-platform soak test or a measured CPU/RSS benchmark.
 No dependencies were added. Existing dependencies were retained where they still have
 callers; dropping GUI/network features without platform measurements would risk regressions.
 
+## V2Ray follow-up
+
+- Both apps wait for the exact final supervisor event before releasing a worker.
+  A startup warning containing “offline” cannot schedule another worker. Only the
+  worker performs startup verification. Manual Ping updates latency independently.
+- The HTTP check requires a 204 status on an HTTP/1.0 or HTTP/1.1 status line.
+  Non-UTF-8 bytes in unrelated header values no longer invalidate a response.
+- Linux validation and Windows startup pass JSON over stdin. Linux startup flushes
+  its private configuration before launch. The supervisor owns the core and relies
+  on the packaged core’s nonpersistent TUN closing with its file descriptor.
+  It leaves other interfaces and executable capabilities alone.
+- Xray cleanup disables the system proxy only after successful setup. Failures from
+  gsettings or reg are reported. This does not restore a previous custom proxy
+  configuration. Windows integration tests use simulated registry commands on Unix.
+- In-app updates wait for Xray cleanup before installation. The installer path no
+  longer stops unrelated cores or unconditionally changes the registry proxy.
+
 ## Connection behavior
 
 Xray continues handling new outbound requests during temporary network outages. An HTTP
 endpoint failing is not proof that its process or every route is broken. The app no longer
 closes a running tunnel in response to ping/DNS/request errors. Disconnect and confirmed
-Exit still stop it and restore proxy/routes. A real core crash can still stop traffic;
+Exit still stop it and release its routes and proxy settings. A real core crash can still stop traffic;
 auto-restart retains its existing five-attempt limit. No application can guarantee service
 while its remote server or network is unavailable.
 
@@ -52,7 +69,7 @@ is blocked even when other destinations work.
 - Both crates checked with locked offline dependencies; whitespace validation.
 
 Native Windows rendering/WinTun/registry effects and a live privileged Linux TUN session
-need platform testing. The installed-core integration tests remain opt-in. No claim of
+need platform testing. The opt-in tests passed on Linux with Xray 26.10.21, including repeated latency checks against a local endpoint. No claim of
 measured RAM savings is made: removing six background probes per connected minute and
 redundant allocations is verified from the code, while actual RSS depends heavily on the
 renderer, Xray configuration, and traffic.
