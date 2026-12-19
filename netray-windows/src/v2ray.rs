@@ -1071,6 +1071,7 @@ pub fn parse_and_generate_xray_config_with_whitelist(
         if enable_tun {
             configure_tun(&mut val, whitelist_apps, whitelist_urls)?;
         }
+        network_policy::validate_listeners(&val)?;
         return serde_json::to_string_pretty(&val)
             .map_err(|e| format!("Serialization error: {}", e));
     }
@@ -2050,6 +2051,12 @@ pub fn parse_imported_configs(content: &str, file_name: Option<&str>) -> Vec<(St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reject_imported_public_proxy() {
+        let raw = r#"{"inbounds":[{"protocol":"http","listen":"0.0.0.0","port":8123}],"outbounds":[{"protocol":"freedom"}]}"#;
+        assert!(parse_and_generate_xray_config(raw, 10808, 10809, false).unwrap_err().contains("loopback"));
+    }
 
     #[test]
     fn test_vless_generation_wintun() {

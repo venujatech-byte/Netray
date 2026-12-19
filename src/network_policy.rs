@@ -1,5 +1,36 @@
 use serde_json::{json, Value};
 
+pub fn validate_listeners(config: &Value) -> Result<(), String> {
+    // Xray decodes JSON keys case-insensitively. Reject aliases that could override checked values.
+    let canonical = |object: &Value, fields: &[&str]| -> Result<(), String> {
+        for key in object.as_object().ok_or("Expected a JSON object")?.keys() {
+            if fields.iter().any(|field| key != field && key.eq_ignore_ascii_case(field)) {
+                return Err(format!("Use lowercase {key} in Xray listener settings"));
+            }
+        }
+        Ok(())
+    };
+    canonical(config, &["inbounds", "metrics", "api"])?;
+    for (index, inbound) in config["inbounds"].as_array().ok_or("Expected an inbounds array")?.iter().enumerate() {
+        canonical(inbound, &["listen", "protocol"])?;
+        if inbound["protocol"] == "tun" { continue; }
+        let address = inbound["listen"].as_str().unwrap_or_default();
+        if !address.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback()) {
+            return Err(format!("Inbound {} needs an explicit loopback listen address (127.0.0.1 or ::1).", index + 1));
+        }
+    }
+    if !config["metrics"].is_null() {
+        canonical(&config["metrics"], &["listen"])?;
+        if let Some(listen) = config["metrics"].get("listen") {
+            if !listen.as_str().and_then(|s| s.parse::<std::net::SocketAddr>().ok()).is_some_and(|a| a.ip().is_loopback()) {
+                return Err("Metrics must listen on a loopback address.".into());
+            }
+        }
+    }
+    if config["api"].is_object() { canonical(&config["api"], &["listen"])?; }
+    Ok(())
+}
+
 pub fn apply_ipv6_policy(config: &mut Value, enabled: bool) {
     if enabled { return; }
     // Keep IPv6 captured by TUN so disabled traffic cannot escape over the physical NIC.
@@ -48,6 +79,22 @@ pub fn apply_dns_policy(config: &mut Value, raw: &str, ipv6: bool) -> Result<(),
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn imports_require_local_listeners() {
+        let mut config = json!({"inbounds":[{"protocol":"tun"},{"protocol":"socks"}]});
+        assert!(validate_listeners(&config).is_err());
+        for address in ["0.0.0.0", "::", "192.168.0.3", "example.org"] {
+            config["inbounds"][1]["listen"] = json!(address);
+            assert!(validate_listeners(&config).is_err());
+        }
+        for address in ["127.0.0.1", "::1"] {
+            config["inbounds"][1]["listen"] = json!(address);
+            validate_listeners(&config).unwrap();
+        }
+        config["inbounds"][1]["Listen"] = json!("0.0.0.0");
+        assert!(validate_listeners(&config).is_err());
+    }
+
     #[test]
     fn disabled_ipv6_stays_blocked_ahead_of_lan_bypass() {
         let mut config = json!({"outbounds":[],"routing":{"rules":[]}});

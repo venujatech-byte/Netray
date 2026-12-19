@@ -879,6 +879,7 @@ fn handle_json_config(
                 }
             }
         }
+        network_policy::validate_listeners(&parsed)?;
         return serde_json::to_string_pretty(&parsed)
             .map_err(|e| format!("Serialization error: {}", e));
     }
@@ -2269,6 +2270,12 @@ mod tests {
         let bin = find_xray_binary().unwrap();
         test_xray_config(&bin, "{}").await.unwrap();
         assert!(test_xray_config(&bin, "{").await.is_err());
+    }
+
+    #[test]
+    fn reject_imported_public_proxy() {
+        let raw = r#"{"inbounds":[{"protocol":"http","listen":"0.0.0.0","port":8123}],"outbounds":[{"protocol":"freedom"}]}"#;
+        assert!(parse_and_generate_xray_config(raw, 10808, 10809, false).unwrap_err().contains("loopback"));
     }
 
     #[test]
