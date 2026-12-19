@@ -5830,7 +5830,7 @@ impl NetrayApp {
             row![text("Data usage").size(16).color(self.text_primary()), Space::with_width(Length::Fill), container(modern_pick_list(usage_dates, Some(self.usage_date_filter.clone()), Message::UsageDateChanged, self.is_dark())).width(Length::Fixed(150.0))].align_y(Alignment::Center),
             row![text("Uploaded").size(12).color(muted), Space::with_width(Length::Fill), text(storage::format_bytes(uploaded)).size(13).color(self.text_primary())],
             row![text("Downloaded").size(12).color(muted), Space::with_width(Length::Fill), text(storage::format_bytes(downloaded)).size(13).color(self.text_primary())],
-            text("Netray tunnel traffic").size(12).color(muted),
+            text("Proxied traffic only. Direct and LAN bypass traffic is excluded.").size(12).color(muted),
         ].spacing(8)).padding(20).style(settings_ui::surface).width(Length::Fill);
 
         settings_col = settings_col.push(theme_card);

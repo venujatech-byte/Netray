@@ -417,6 +417,7 @@ async fn run_xray_engine(
     crate::v2ray::apply_lan_policy(&mut logging_config, cfg.bypass_lan);
     crate::v2ray::apply_ipv6_policy(&mut logging_config, cfg.ipv6_enabled);
     logging_config["log"] = crate::log_activity::xray_log_config(crate::log_activity::enabled());
+    crate::v2ray::set_traffic_outbounds(&logging_config);
     logging_config["stats"] = serde_json::json!({});
     if !logging_config["api"].is_object() {
         logging_config["api"] = serde_json::json!({});
