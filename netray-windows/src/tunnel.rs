@@ -444,12 +444,7 @@ async fn run_xray_engine(
         serde_json::to_string(&config)?
     } else { config_json };
 
-    // 3. Write temp config
-    let config_dir = crate::storage::get_config_dir();
-    let config_path = config_dir.join("active_xray.json");
-    tokio::fs::write(&config_path, &config_json).await?;
-
-    // 4. Enable System Proxy if requested
+    // 3. Enable System Proxy if requested
     if cfg.enable_sysproxy {
         send_log(log_tx, "SystemProxy", "Configuring Windows system proxy in Registry...", LogLevel::Info).await;
         match crate::sysproxy::enable_system_proxy(cfg.local_socks_port, http_port).await {
@@ -465,27 +460,32 @@ async fn run_xray_engine(
     if let Some(dir) = xray_bin.parent() {
         cmd.current_dir(dir);
     }
-    cmd.args(["run", "-c", &config_path.to_string_lossy()])
+    cmd.args(["run", "-c", "stdin:", "-format", "json"])
+       .stdin(Stdio::piped())
        .stdout(Stdio::piped())
        .stderr(Stdio::piped())
        .kill_on_drop(true);
     #[cfg(windows)]
     cmd.creation_flags(0x08000000);
 
-    let mut child = match cmd.spawn() {
-        Ok(child) => child,
-        Err(error) => {
-            let _ = tokio::fs::remove_file(&config_path).await;
-            return Err(error.into());
-        }
-    };
-
+    let mut child = cmd.spawn()?;
     if let Some(stdout) = child.stdout.take() {
         spawn_xray_log_pipe(stdout, log_tx.clone());
     }
     if let Some(stderr) = child.stderr.take() {
         spawn_xray_log_pipe(stderr, log_tx.clone());
     }
+
+    // Closing the pipe ends the JSON input without leaving credentials on disk.
+    let mut stdin = child.stdin.take().ok_or("Missing Xray stdin")?;
+    tokio::select! {
+        result = stdin.write_all(config_json.as_bytes()) => result?,
+        _ = &mut *stop_rx => {
+            child.kill().await?;
+            return Ok(());
+        }
+    }
+    drop(stdin);
 
     send_log(
         log_tx,
@@ -539,6 +539,5 @@ async fn run_xray_engine(
         let _ = child.kill().await;
     }
 
-    let _ = tokio::fs::remove_file(&config_path).await;
     Ok(())
 }
