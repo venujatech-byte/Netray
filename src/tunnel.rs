@@ -653,9 +653,14 @@ async fn run_xray_engine(
 
     // 3. Test & validate config with the core binary
     send_log(log_tx, "Xray", "Validating configuration with core...", LogLevel::Info).await;
-    if let Err(e) = crate::v2ray::test_xray_config(&xray_bin, &config_json).await {
-        send_log(log_tx, "Xray", format!("Config validation failed:\n{}", e), LogLevel::Error).await;
-        return Err(e.into());
+    tokio::select! {
+        _ = &mut *stop_rx => return Ok(()),
+        result = crate::v2ray::test_xray_config(&xray_bin, &config_json) => {
+            if let Err(e) = result {
+                send_log(log_tx, "Xray", format!("Config validation failed:\n{}", e), LogLevel::Error).await;
+                return Err(e.into());
+            }
+        }
     }
     send_log(
         log_tx,

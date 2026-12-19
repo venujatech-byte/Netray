@@ -452,6 +452,15 @@ async fn run_xray_engine(
         serde_json::to_string(&config)?
     } else { config_json };
 
+    tokio::select! {
+        _ = &mut *stop_rx => return Ok(()),
+        result = crate::v2ray::test_xray_config(&xray_bin, &config_json) => {
+            if let Err(e) = result {
+                send_log(log_tx, "Xray", format!("Config validation failed:\n{}", e), LogLevel::Error).await;
+                return Err(e.into());
+            }
+        }
+    }
     send_log(log_tx, "Xray", "Spawning Xray process...", LogLevel::Info).await;
 
     let mut cmd = Command::new(&xray_bin);

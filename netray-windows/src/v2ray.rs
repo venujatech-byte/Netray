@@ -12,6 +12,10 @@ mod latency;
 pub use latency::reconnect_delay;
 use base64::prelude::*;
 use serde_json::{json, Value};
+#[path = "../../src/xray_validation.rs"]
+mod validation;
+pub use validation::test_xray_config;
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use url::Url;

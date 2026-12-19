@@ -12,6 +12,10 @@ mod latency;
 pub use latency::reconnect_delay;
 use base64::prelude::*;
 use serde_json::{json, Value};
+#[path = "xray_validation.rs"]
+mod validation;
+pub use validation::test_xray_config;
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use url::Url;
@@ -1482,60 +1486,6 @@ fn build_stream_settings(
     }
 
     Ok(settings)
-}
-
-/// Validate via stdin so the dry run never writes profile credentials to disk.
-pub async fn test_xray_config(xray_bin: &Path, config_json: &str) -> Result<(), String> {
-    // If the config contains a TUN inbound, strip it for dry-run validation.
-    // Xray attempts to create the real tun interface during -test mode,
-    // which fails with EPERM for non-root users.
-    let validation_json = if let Ok(mut val) = serde_json::from_str::<Value>(config_json) {
-        if let Some(inbounds) = val.get_mut("inbounds").and_then(|i| i.as_array_mut()) {
-            inbounds.retain(|ib| ib.get("protocol").and_then(|p| p.as_str()) != Some("tun"));
-        }
-        serde_json::to_string(&val).unwrap_or_else(|_| config_json.to_string())
-    } else {
-        config_json.to_string()
-    };
-
-    use std::process::Stdio;
-    use tokio::io::AsyncWriteExt;
-
-    let mut child = tokio::process::Command::new(xray_bin)
-        .args(["run", "-test", "-c", "stdin:", "-format", "json"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| format!("Failed to execute Xray test: {e}"))?;
-    let mut stdin = child.stdin.take().ok_or("Missing Xray test stdin")?;
-    let (write, output) = tokio::join!(
-        async move { stdin.write_all(validation_json.as_bytes()).await },
-        child.wait_with_output()
-    );
-
-    match output {
-        Ok(out) => {
-            if out.status.success() {
-                write.map_err(|e| format!("Failed to send test config: {e}"))
-            } else {
-                let stdout = String::from_utf8_lossy(&out.stdout);
-                let stderr = String::from_utf8_lossy(&out.stderr);
-                let combined = format!("{}\n{}", stdout, stderr);
-                let error_lines: Vec<&str> = combined
-                    .lines()
-                    .filter(|l| l.contains("failed") || l.contains("error") || l.contains("Error"))
-                    .collect();
-                if error_lines.is_empty() {
-                    Err(combined.trim().to_string())
-                } else {
-                    Err(error_lines.join("\n"))
-                }
-            }
-        }
-        Err(e) => Err(format!("Failed to execute Xray test: {}", e)),
-    }
 }
 
 /// Helper to extract protocol tag string like "(VLESS + TCP + TLS)"
