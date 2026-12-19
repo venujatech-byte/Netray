@@ -1024,8 +1024,10 @@ pub fn parse_and_generate_xray_config_with_whitelist(
                 outbounds.push(json!({ "tag": "direct", "protocol": "freedom" }));
             }
         }
-        let whitelist_rules = build_whitelist_routing_rules(whitelist_apps, whitelist_urls);
-        if !whitelist_rules.is_empty() {
+        if enable_tun {
+            configure_tun(&mut val, whitelist_apps, whitelist_urls)?;
+        } else if !whitelist_apps.is_empty() || !whitelist_urls.is_empty() {
+            let whitelist_rules = build_whitelist_routing_rules(whitelist_apps, whitelist_urls);
             let routing = val
                 .as_object_mut()
                 .ok_or("Xray config must be an object")?
@@ -1036,9 +1038,6 @@ pub fn parse_and_generate_xray_config_with_whitelist(
                     rules.insert(i, r);
                 }
             }
-        }
-        if enable_tun {
-            configure_tun(&mut val, whitelist_apps, whitelist_urls)?;
         }
         network_policy::validate_listeners(&val)?;
         return serde_json::to_string_pretty(&val)
@@ -1098,12 +1097,13 @@ pub fn parse_and_generate_xray_config_with_whitelist(
         }),
     ];
 
-    let mut rules = build_whitelist_routing_rules(whitelist_apps, whitelist_urls);
-    rules.push(json!({
-        "type": "field",
-        "inboundTag": ["socks-in", "http-in", "tun-in"],
-        "outboundTag": "proxy"
-    }));
+    let mut rules = Vec::new();
+    if !enable_tun {
+        rules = build_whitelist_routing_rules(whitelist_apps, whitelist_urls);
+        rules.push(json!({
+            "type": "field", "inboundTag": ["socks-in", "http-in"], "outboundTag": "proxy"
+        }));
+    }
 
     let mut root_cfg = json!({
         "log": {
@@ -1295,19 +1295,10 @@ fn configure_tun(
 
     // 2. Direct whitelist routing rules
     let whitelist_rules = build_whitelist_routing_rules(whitelist_apps, whitelist_urls);
-    let mut insert_idx = 1;
-    for rule in whitelist_rules {
-        rules.insert(insert_idx, rule);
-        insert_idx += 1;
-    }
-
-    // 3. Fallback
-    rules.insert(
-        insert_idx,
-        json!({
-            "type": "field", "inboundTag": [tag], "outboundTag": primary_tag
-        }),
-    );
+    rules.splice(1..1, whitelist_rules);
+    rules.push(json!({
+        "type": "field", "inboundTag": [tag], "outboundTag": primary_tag
+    }));
     Ok(())
 }
 
@@ -2039,6 +2030,17 @@ mod tests {
         );
         assert_eq!(json_val["routing"]["rules"][0]["outboundTag"], "netray-dns");
         assert_eq!(json_val["routing"]["rules"][1]["outboundTag"], "proxy");
+    }
+
+    #[test]
+    fn imported_rules_before_windows_tun_fallback() {
+        let raw = r#"{"outbounds":[{"protocol":"vless","tag":"proxy"},{"protocol":"blackhole","tag":"deny"}],"routing":{"rules":[{"domain":["domain:example.org"],"outboundTag":"deny"}]}}"#;
+        let result = parse_and_generate_xray_config_with_whitelist(raw,10808,10809,true,"curl","").unwrap();
+        let config: Value = serde_json::from_str(&result).unwrap();
+        let rules = config["routing"]["rules"].as_array().unwrap();
+        assert_eq!(rules.len(),4);
+        assert_eq!(rules[2]["outboundTag"],"deny");
+        assert_eq!(rules[3]["outboundTag"],"proxy");
     }
 
     #[test]
