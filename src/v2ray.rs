@@ -7,6 +7,7 @@ pub use network_policy::{apply_ipv6_policy, apply_lan_policy, apply_dns_policy};
 mod bootstrap_dns;
 #[path = "latency.rs"]
 mod latency;
+pub use latency::reconnect_delay;
 use base64::prelude::*;
 use serde_json::{json, Value};
 use std::collections::HashMap;

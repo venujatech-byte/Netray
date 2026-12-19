@@ -7,6 +7,13 @@ use tokio::{
     time::{timeout, Duration},
 };
 
+// Five core-exit retries with independent jitter, capped at 60 seconds.
+pub fn reconnect_delay(attempt: u32) -> u32 {
+    use std::hash::{BuildHasher, RandomState};
+    let base = 3 << attempt.saturating_sub(1).min(4);
+    base + RandomState::new().hash_one(attempt) as u32 % (base / 4 + 1).max(2)
+}
+
 // A TCP handshake can finish locally under TUN; wait for a remote HTTP response.
 pub async fn measure(binary: &Path, mut config: Value) -> Result<u128, String> {
     let listener = TcpListener::bind("127.0.0.1:0")
@@ -169,6 +176,14 @@ async fn response_latency(mut stream: TcpStream) -> Result<u128, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reconnect_backoff_is_bounded() {
+        for (attempt, base) in [3,6,12,24,48].into_iter().enumerate() {
+            let delay = reconnect_delay(attempt as u32 + 1);
+            assert!(delay >= base && delay < base * 2 && delay <= 60);
+        }
+    }
 
     #[tokio::test]
     #[ignore = "requires NETRAY_TEST_XRAY pointing to an installed core"]

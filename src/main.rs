@@ -1404,12 +1404,17 @@ impl NetrayApp {
         self.refresh_status_badge();
 
         if self.auto_reconnect && attempt <= MAX_RECONNECT_ATTEMPTS {
+            let delay = if self.tunnel_mode == TunnelMode::V2RayXray {
+                v2ray::reconnect_delay(attempt)
+            } else {
+                RECONNECT_COUNTDOWN_SECONDS
+            };
             self.error_notification = Some(ErrorNotification {
                 title: "Reconnecting to Tunnel".to_string(),
                 message: display_err,
                 attempt,
                 max_attempts: MAX_RECONNECT_ATTEMPTS,
-                countdown_secs: Some(RECONNECT_COUNTDOWN_SECONDS),
+                countdown_secs: Some(delay),
                 is_reconnecting: false,
             });
 
@@ -1417,7 +1422,7 @@ impl NetrayApp {
                 "Supervisor",
                 format!(
                     "Automatic reconnect scheduled in {} seconds (Attempt {} of {})...",
-                    RECONNECT_COUNTDOWN_SECONDS, attempt, MAX_RECONNECT_ATTEMPTS
+                    delay, attempt, MAX_RECONNECT_ATTEMPTS
                 ),
                 LogLevel::Warn,
             );
@@ -6478,8 +6483,9 @@ mod performance_tests {
         let _ = app.update_message(Message::NewLog(LogEntry::new("Supervisor", "Tunnel is offline.", LogLevel::Warn)));
         assert!(!app.worker_active);
         assert_eq!(app.reconnect_attempts, 1);
-        assert_eq!(app.error_notification.as_ref().unwrap().countdown_secs, Some(RECONNECT_COUNTDOWN_SECONDS));
-        for _ in 0..RECONNECT_COUNTDOWN_SECONDS {
+        let delay = app.error_notification.as_ref().unwrap().countdown_secs.unwrap();
+        assert!((3..=4).contains(&delay));
+        for _ in 0..delay {
             let _ = app.update_message(Message::ReconnectCountdownTick);
         }
         assert!(app.worker_active);
