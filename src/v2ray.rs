@@ -1538,9 +1538,7 @@ fn build_stream_settings(
     Ok(settings)
 }
 
-static TEST_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// Validate configuration using `xray run -test -c <file>`
+/// Validate via stdin so the dry run never writes profile credentials to disk.
 pub async fn test_xray_config(xray_bin: &Path, config_json: &str) -> Result<(), String> {
     // If the config contains a TUN inbound, strip it for dry-run validation.
     // Xray attempts to create the real tun interface during -test mode,
@@ -1554,34 +1552,27 @@ pub async fn test_xray_config(xray_bin: &Path, config_json: &str) -> Result<(), 
         config_json.to_string()
     };
 
-    let count = TEST_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let temp_test_file = format!(
-        "/tmp/netray_xray_test_{}_{}_{}.json",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos(),
-        count
+    use std::process::Stdio;
+    use tokio::io::AsyncWriteExt;
+
+    let mut child = tokio::process::Command::new(xray_bin)
+        .args(["run", "-test", "-c", "stdin:", "-format", "json"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| format!("Failed to execute Xray test: {e}"))?;
+    let mut stdin = child.stdin.take().ok_or("Missing Xray test stdin")?;
+    let (write, output) = tokio::join!(
+        async move { stdin.write_all(validation_json.as_bytes()).await },
+        child.wait_with_output()
     );
-    tokio::fs::write(&temp_test_file, &validation_json)
-        .await
-        .map_err(|e| format!("Failed to write test config: {}", e))?;
-
-    let output = tokio::process::Command::new(xray_bin)
-        .arg("run")
-        .arg("-test")
-        .arg("-c")
-        .arg(&temp_test_file)
-        .output()
-        .await;
-
-    let _ = tokio::fs::remove_file(&temp_test_file).await;
 
     match output {
         Ok(out) => {
             if out.status.success() {
-                Ok(())
+                write.map_err(|e| format!("Failed to send test config: {e}"))
             } else {
                 let stdout = String::from_utf8_lossy(&out.stdout);
                 let stderr = String::from_utf8_lossy(&out.stderr);
@@ -2291,6 +2282,14 @@ pub fn parse_imported_configs(content: &str, file_name: Option<&str>) -> Vec<(St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires an installed or packaged Xray core"]
+    async fn validation_reads_stdin_and_rejects_invalid_json() {
+        let bin = find_xray_binary().unwrap();
+        test_xray_config(&bin, "{}").await.unwrap();
+        assert!(test_xray_config(&bin, "{").await.is_err());
+    }
 
     #[test]
     #[ignore = "requires an installed or packaged Xray core"]
