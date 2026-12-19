@@ -19,7 +19,7 @@ class SupervisorTests(unittest.TestCase):
             root = Path(directory)
             for name in ("ip", "setcap"):
                 path = root / name
-                path.write_text("#!/bin/sh\nexit 0\n")
+                path.write_text('#!/bin/sh\ntouch "$PID_FILE.unowned"\n')
                 path.chmod(0o700)
             core = root / "xray"
             core.write_text("#!/bin/sh\necho $$ > \"$PID_FILE\"\n" + (
@@ -48,6 +48,7 @@ class SupervisorTests(unittest.TestCase):
                     child.stdin.close()
                     child.wait(timeout=5)
                 self.assertFalse(config.exists())
+                self.assertFalse((root / "core.pid.unowned").exists())
                 with self.assertRaises(ProcessLookupError):
                     os.kill(int(pid_file.read_text()), 0)
             finally:

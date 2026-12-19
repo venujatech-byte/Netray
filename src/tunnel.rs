@@ -165,7 +165,7 @@ pub async fn run_real_tunnel_worker(
         send_log(&log_tx, "SystemProxy", "System proxy disabled. Network restored.", LogLevel::Info).await;
     }
 
-    if cfg.enable_tun {
+    if cfg.mode != TunnelMode::V2RayXray && cfg.enable_tun {
         let _ = Command::new("ip").args(["link", "delete", "netray0"]).output().await;
     }
 
@@ -558,11 +558,6 @@ async fn run_xray_engine(
     cfg: &TunnelConfig,
     stop_rx: &mut tokio::sync::oneshot::Receiver<()>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    // Each run owns its Xray child; avoid killing another Netray session.
-    if cfg.enable_tun {
-        let _ = Command::new("ip").args(["link", "delete", "netray0"]).output().await;
-    }
-
     // 1. Locate xray / v2ray binary
     let xray_bin = match crate::v2ray::find_xray_binary() {
         Ok(bin) => bin,
@@ -723,14 +718,11 @@ cleanup() {
         kill -KILL "$XRAY_PID" 2>/dev/null
         wait "$XRAY_PID" 2>/dev/null
     fi
-    ip link delete netray0 2>/dev/null
+    # Xray opens a nonpersistent TUN. Closing its fd releases only its own interface.
     rm -f "$cfg"
 }
 
 trap cleanup TERM INT HUP EXIT
-
-# Remove any standalone capabilities so Xray runs consistently under the elevated supervisor
-setcap -r "$xray_bin" 2>/dev/null || true
 
 # Preserve stdin before POSIX shells redirect background jobs to /dev/null.
 exec 3<&0
@@ -863,9 +855,6 @@ exit "$status"
     }
 
     let _ = tokio::fs::remove_file(&config_path).await;
-    if cfg.enable_tun {
-        let _ = Command::new("ip").args(["link", "delete", "netray0"]).output().await;
-    }
     Ok(())
 }
 
