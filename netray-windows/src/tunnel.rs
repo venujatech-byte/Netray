@@ -111,6 +111,7 @@ pub async fn run_real_tunnel_worker(
     )
     .await;
 
+    let mut proxy_enabled = cfg.enable_sysproxy && cfg.mode != TunnelMode::V2RayXray;
     let result = match cfg.mode {
         TunnelMode::SshPayload => {
             tokio::select! {
@@ -130,7 +131,7 @@ pub async fn run_real_tunnel_worker(
                 }
             }
         }
-        TunnelMode::V2RayXray => run_xray_engine(&log_tx, &cfg, &mut stop_rx).await,
+        TunnelMode::V2RayXray => run_xray_engine(&log_tx, &cfg, &mut stop_rx, &mut proxy_enabled).await,
         TunnelMode::SlowDns => Err("SlowDNS wrapper not yet configured on Windows.".into()),
     };
 
@@ -138,7 +139,7 @@ pub async fn run_real_tunnel_worker(
         send_log(&log_tx, "Error", format!("Engine failed: {}", e), LogLevel::Error).await;
     }
 
-    if cfg.enable_sysproxy {
+    if proxy_enabled {
         crate::sysproxy::disable_system_proxy().await;
         send_log(&log_tx, "SystemProxy", "System proxy disabled. Network restored.", LogLevel::Info).await;
     }
@@ -384,6 +385,7 @@ async fn run_xray_engine(
     log_tx: &mpsc::Sender<LogEntry>,
     cfg: &TunnelConfig,
     stop_rx: &mut tokio::sync::oneshot::Receiver<()>,
+    proxy_enabled: &mut bool,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // 0. Locate xray.exe
     let xray_bin = match crate::v2ray::find_xray_binary() {
@@ -444,16 +446,6 @@ async fn run_xray_engine(
         serde_json::to_string(&config)?
     } else { config_json };
 
-    // 3. Enable System Proxy if requested
-    if cfg.enable_sysproxy {
-        send_log(log_tx, "SystemProxy", "Configuring Windows system proxy in Registry...", LogLevel::Info).await;
-        match crate::sysproxy::enable_system_proxy(cfg.local_socks_port, http_port).await {
-            Ok(()) => send_log(log_tx, "SystemProxy", format!("Proxy active -> SOCKS5 127.0.0.1:{}, HTTP 127.0.0.1:{}", cfg.local_socks_port, http_port), LogLevel::Success).await,
-            Err(error) => send_log(log_tx, "SystemProxy", format!("Could not enable system proxy: {error}"), LogLevel::Warn).await,
-        }
-    }
-
-
     send_log(log_tx, "Xray", "Spawning Xray process...", LogLevel::Info).await;
 
     let mut cmd = Command::new(&xray_bin);
@@ -486,6 +478,16 @@ async fn run_xray_engine(
         }
     }
     drop(stdin);
+
+    if cfg.enable_sysproxy {
+        match crate::sysproxy::enable_system_proxy(cfg.local_socks_port, http_port).await {
+            Ok(()) => {
+                *proxy_enabled = true;
+                send_log(log_tx, "SystemProxy", format!("Proxy active -> SOCKS5 127.0.0.1:{}, HTTP 127.0.0.1:{http_port}", cfg.local_socks_port), LogLevel::Success).await;
+            }
+            Err(error) => send_log(log_tx, "SystemProxy", format!("Could not enable system proxy: {error}"), LogLevel::Warn).await,
+        }
+    }
 
     send_log(
         log_tx,

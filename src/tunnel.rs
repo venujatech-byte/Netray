@@ -133,6 +133,7 @@ pub async fn run_real_tunnel_worker(
     )
     .await;
 
+    let mut proxy_enabled = cfg.enable_sysproxy && cfg.mode != TunnelMode::V2RayXray;
     let result = match cfg.mode {
         TunnelMode::SshPayload => {
             tokio::select! {
@@ -152,7 +153,7 @@ pub async fn run_real_tunnel_worker(
                 }
             }
         }
-        TunnelMode::V2RayXray => run_xray_engine(&log_tx, &cfg, &mut stop_rx).await,
+        TunnelMode::V2RayXray => run_xray_engine(&log_tx, &cfg, &mut stop_rx, &mut proxy_enabled).await,
         TunnelMode::SlowDns => Err("SlowDNS binary wrapper not yet configured.".into()),
     };
 
@@ -160,7 +161,7 @@ pub async fn run_real_tunnel_worker(
         send_log(&log_tx, "Error", format!("Engine failed: {}", e), LogLevel::Error).await;
     }
 
-    if cfg.enable_sysproxy {
+    if proxy_enabled {
         crate::sysproxy::disable_system_proxy().await;
         send_log(&log_tx, "SystemProxy", "System proxy disabled. Network restored.", LogLevel::Info).await;
     }
@@ -557,6 +558,7 @@ async fn run_xray_engine(
     log_tx: &mpsc::Sender<LogEntry>,
     cfg: &TunnelConfig,
     stop_rx: &mut tokio::sync::oneshot::Receiver<()>,
+    proxy_enabled: &mut bool,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // 1. Locate xray / v2ray binary
     let xray_bin = match crate::v2ray::find_xray_binary() {
@@ -656,21 +658,6 @@ async fn run_xray_engine(
         return Err(error.into());
     }
     drop(config_file);
-
-    // 5. Enable System Proxy if requested
-    if cfg.enable_sysproxy {
-        send_log(log_tx, "SystemProxy", "Configuring GNOME system-wide proxy...", LogLevel::Info).await;
-        if let Err(e) = crate::sysproxy::enable_system_proxy(cfg.local_socks_port, http_port).await {
-            send_log(log_tx, "SystemProxy", format!("Warning: failed to set system proxy: {}", e), LogLevel::Warn).await;
-        } else {
-            send_log(
-                log_tx,
-                "SystemProxy",
-                format!("System-wide proxy active -> SOCKS5 127.0.0.1:{}, HTTP 127.0.0.1:{}", cfg.local_socks_port, http_port),
-                LogLevel::Success,
-            ).await;
-        }
-    }
 
     let is_root = is_running_as_root();
     let use_pkexec = cfg.enable_tun && !is_root && Path::new("/usr/bin/pkexec").exists();
@@ -773,6 +760,16 @@ exit "$status"
 
     if let Some(stderr) = child.stderr.take() {
         spawn_xray_log_pipe(stderr, log_tx.clone());
+    }
+
+    if cfg.enable_sysproxy {
+        match crate::sysproxy::enable_system_proxy(cfg.local_socks_port, http_port).await {
+            Ok(()) => {
+                *proxy_enabled = true;
+                send_log(log_tx, "SystemProxy", format!("Proxy active -> SOCKS5 127.0.0.1:{}, HTTP 127.0.0.1:{http_port}", cfg.local_socks_port), LogLevel::Success).await;
+            }
+            Err(error) => send_log(log_tx, "SystemProxy", format!("Could not enable system proxy: {error}"), LogLevel::Warn).await,
+        }
     }
 
     send_log(
