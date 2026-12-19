@@ -1,41 +1,49 @@
+#[path = "proxy_transaction.rs"]
+mod transaction;
 use tokio::process::Command;
+pub use transaction::{disable_system_proxy, enable_system_proxy};
+use transaction::{run, Key, Settings};
 
-/// Enable GNOME and Linux system-wide proxy routing to local Netray ports
-pub async fn enable_system_proxy(socks_port: u16, http_port: u16) -> Result<(), String> {
-    let socks_port_str = socks_port.to_string();
-    let http_port_str = http_port.to_string();
-
-    let settings = [
-        ("org.gnome.system.proxy.socks", "host", "127.0.0.1"),
-        ("org.gnome.system.proxy.socks", "port", &socks_port_str),
-        ("org.gnome.system.proxy.http", "host", "127.0.0.1"),
-        ("org.gnome.system.proxy.http", "port", &http_port_str),
-        ("org.gnome.system.proxy.https", "host", "127.0.0.1"),
-        ("org.gnome.system.proxy.https", "port", &http_port_str),
-        ("org.gnome.system.proxy", "mode", "manual"),
-    ];
-
-    for (schema, key, val) in settings {
-        let output = Command::new("gsettings")
-            .args(["set", schema, key, val])
-            .output()
-            .await.map_err(|error| format!("Could not run gsettings: {error}"))?;
-        if !output.status.success() {
-            return Err(format!("Could not set {schema} {key}: {}", String::from_utf8_lossy(&output.stderr).trim()));
-        }
+fn targets(socks: u16, http: u16) -> Settings {
+    let mut settings = Vec::new();
+    for (schema, port) in [
+        ("org.gnome.system.proxy.socks", socks),
+        ("org.gnome.system.proxy.http", http),
+        ("org.gnome.system.proxy.https", http),
+    ] {
+        settings.push(((schema, "host"), Some("'127.0.0.1'".to_owned())));
+        settings.push(((schema, "port"), Some(port.to_string())));
     }
+    settings.push((
+        ("org.gnome.system.proxy", "mode"),
+        Some("'manual'".to_owned()),
+    ));
+    settings
+}
 
+async fn read_settings() -> Result<Settings, String> {
+    let mut result = Vec::new();
+    for ((schema, key), _) in targets(0, 0) {
+        let value = run(Command::new("gsettings").args(["get", schema, key])).await?;
+        if value.trim().is_empty() {
+            return Err(format!("Missing {schema} {key}"));
+        }
+        result.push(((schema, key), Some(value.trim().to_owned())));
+    }
+    Ok(result)
+}
+
+async fn write_setting((schema, key): Key, value: Option<&str>) -> Result<(), String> {
+    run(Command::new("gsettings").args([
+        "set",
+        schema,
+        key,
+        value.ok_or("Missing GNOME proxy value")?,
+    ]))
+    .await?;
     Ok(())
 }
 
-/// Disable system proxy and restore direct network connectivity
-pub async fn disable_system_proxy() -> Result<(), String> {
-    let output = Command::new("gsettings")
-        .args(["set", "org.gnome.system.proxy", "mode", "none"])
-        .output()
-        .await.map_err(|error| format!("Could not disable system proxy: {error}"))?;
-    if !output.status.success() {
-        return Err(format!("Could not disable system proxy: {}", String::from_utf8_lossy(&output.stderr).trim()));
-    }
+async fn refresh() -> Result<(), String> {
     Ok(())
 }

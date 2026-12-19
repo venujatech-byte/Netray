@@ -1,38 +1,57 @@
-// Run against fake commands only. Never change the developer's Windows registry.
 #![cfg(unix)]
-
 use netray_windows::sysproxy;
 use std::{env, fs, os::unix::fs::PermissionsExt};
 
 #[tokio::test]
-async fn proxy_enables_last_and_stops_on_registry_failure() {
-    let dir = env::temp_dir().join(format!("netray-reg-{}", std::process::id()));
-    fs::create_dir(&dir).unwrap();
-    for (name, script) in [
-        ("reg", r#"echo "$4 $8" >> "$PATH/calls"
-[ "$4" != "$FAIL_KEY" ]"#),
-        ("powershell", "exit 0"),
-    ] {
-        let file = dir.join(name);
-        fs::write(&file, format!("#!/bin/sh\n{script}\n")).unwrap();
+async fn proxy_rolls_back_and_restores_only_owned_registry_values() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["reg", "powershell"] {
+        let file = dir.path().join(name);
+        fs::write(
+            &file,
+            r#"#!/usr/bin/python3
+import json,os,sys
+root=os.environ["PATH"]
+path=root+"/state"
+state=json.load(open(path))
+if sys.argv[0].endswith("reg"):
+    key=sys.argv[4]
+    if key==os.getenv("FAIL_KEY"): sys.exit(1)
+    if sys.argv[1]=="delete": del state[key]
+    else: state[key]=sys.argv[8]
+    json.dump(state,open(path,"w"))
+elif "Get-Item" in sys.argv[-1]: print(json.dumps(state))
+elif os.getenv("FAIL_REFRESH"): sys.exit(1)
+"#,
+        )
+        .unwrap();
         fs::set_permissions(file, fs::Permissions::from_mode(0o700)).unwrap();
     }
-    // This integration test has its own process.
-    env::set_var("PATH", &dir);
+    let path = dir.path().join("state");
+    let original = serde_json::json!({"ProxyServer":"corp:80","ProxyEnable":"0"});
+    fs::write(&path, original.to_string()).unwrap();
+    let state = || serde_json::from_slice::<serde_json::Value>(&fs::read(&path).unwrap()).unwrap();
+    env::set_var("PATH", dir.path());
     env::set_var("FAIL_KEY", "ProxyOverride");
-    let calls = dir.join("calls");
     assert!(sysproxy::enable_system_proxy(10808, 10809).await.is_err());
-    assert!(!fs::read_to_string(&calls).unwrap().contains("ProxyEnable"));
+    assert_eq!(state(), original);
     env::remove_var("FAIL_KEY");
-    fs::write(&calls, "").unwrap();
+    env::set_var("FAIL_REFRESH", "1");
+    assert!(sysproxy::enable_system_proxy(10808, 10809).await.is_err());
+    assert_eq!(state(), original);
+    env::remove_var("FAIL_REFRESH");
     sysproxy::enable_system_proxy(10808, 10809).await.unwrap();
+    assert_eq!(state()["ProxyEnable"], "1");
+    assert_eq!(
+        state()["ProxyServer"],
+        "http=127.0.0.1:10809;https=127.0.0.1:10809;socks=127.0.0.1:10808"
+    );
+    let mut changed = state();
+    changed["ProxyServer"] = serde_json::json!("other:443");
+    fs::write(&path, changed.to_string()).unwrap();
     sysproxy::disable_system_proxy().await.unwrap();
-    assert_eq!(fs::read_to_string(calls).unwrap(), concat!(
-        "ProxyServer http=127.0.0.1:10809;https=127.0.0.1:10809;socks=127.0.0.1:10808\n",
-        "ProxyOverride <local>;localhost;127.0.0.1\n",
-        "ProxyEnable 1\nProxyEnable 0\n",
-    ));
-    env::set_var("FAIL_KEY", "ProxyEnable");
-    assert!(sysproxy::disable_system_proxy().await.is_err());
-    fs::remove_dir_all(dir).unwrap();
+    assert_eq!(
+        state(),
+        serde_json::json!({"ProxyServer":"other:443","ProxyEnable":"0"})
+    );
 }
