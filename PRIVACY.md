@@ -27,9 +27,12 @@ When you use Netray, the following data is created and saved solely on your loca
 *None of this data is ever transmitted to VTechDev or any third-party infrastructure.*
 
 ### B. Network Communications Made by Netray
-Netray initiates network connections under only two circumstances:
+Netray initiates network connections for the following purposes:
 1. **Routing Traffic to Your Chosen Endpoint:** When you activate a tunnel, Netray forwards your network traffic directly to the third-party proxy server, VPN server, or SSH host specified in your active profile. VTechDev has no access to, ownership of, or visibility into these servers or the traffic routed through them.
 2. **Version & Update Checks:** Netray periodically checks the public GitHub Releases API (`api.github.com/repos/venujatech-byte/Netray/releases/latest`) to determine if a newer version of the software is available. When this check occurs, standard network metadata (such as your public IP address and user-agent) is transmitted to GitHub in accordance with [GitHub's Privacy Statement](https://docs.github.com/en/site-policy/privacy-policies/github-privacy-statement).
+3. **Connectivity checks.** Xray startup checks request `/generate_204` over HTTPS through the selected proxy outbound at `www.gstatic.com` or `connectivitycheck.gstatic.com`. Manual Ping uses HTTP at `www.gstatic.com`. These services can see the source IP of the request and its timing. DNS resolution can also contact configured resolvers.
+
+Detailed Xray logs can show destination addresses locally. Disable detailed logging and reconnect to suppress Xray access logs.
 
 ### C. Data We Do NOT Collect
 We do **not**:

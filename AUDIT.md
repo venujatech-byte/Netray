@@ -1,5 +1,23 @@
 # Netray desktop audit
 
+## V2Ray remediation · 2026-12-19
+
+The original findings below describe the audited revision. Both desktop clients now include the following changes. SSH findings 01, 07, 08 and 18 remain outside this work.
+
+| IDs | Changes |
+|---|---|
+| 02 | Require SHA-256 metadata and verified downloads. Windows installer updates also require valid Authenticode signatures. Compare prereleases using SemVer. |
+| 03–04 | Validate over stdin with a timeout on both platforms. Use private Linux startup files and Windows stdin. Require loopback proxy listeners. |
+| 05–06 | Preserve unreadable profiles, replace files atomically and restore proxy settings without overwriting intervening user changes. |
+| 09–11 | Preserve ALPN and transport parameters, respect profile DNS unless overridden and bootstrap WireGuard peers. |
+| 12–14 | Bound HTTPS checks through the selected outbound, check TUN separately, preserve imported routing priority and disable access logging when detailed logging is off. |
+| 15–17 | Preview effective bypass rules, exclude direct traffic from proxy totals and retain failed usage writes in memory for retry. Unsaved deltas can still be lost at exit. |
+| 19–20 | Limit reconnects to five attempts with exponential backoff and jitter. Deduplicate rules in input order using a hash set. |
+
+Linux tests cover local Xray transport peers and HTTPS verification. Windows cross-compilation checks the Windows code paths. Native Windows behavior, privileged TUN routing, leak tests, installed upgrades and extended soak tests remain unverified. Preflight omits TUN to avoid creating a device. The original server’s 503 remains unexplained.
+
+## Original report
+
 **Audited checkout:** `fe652cf`. **Test date:** 2026-12-02. **Status:** Partial, read-only audit. No fixes or commits were made during the audit. Results describe the audited revision and the test environment on that date.
 
 The supplied VLESS profile failed Netray’s live Linux check with **HTTP 503**. The test used the checkout’s `ping_profile` implementation and the installed custom Xray 26.10.21 core, with certificate verification enabled. The generated config selected TCP and TLS but dropped the explicit ALPN list. The 503 establishes that the probe failed. Its cause could not be isolated to ALPN, authentication, certificate validation, the remote server or the probe destination. Before-and-after snapshots of routes, rules, TCP listeners, resolver file, GNOME proxy mode and Xray PIDs matched. Credentials and real endpoint addresses are omitted throughout.
@@ -113,4 +131,4 @@ L denotes the repository root and W denotes `netray-windows/`. Shared paths are 
 - **Installed users.** Approve migration behavior for saved credentials, profile recovery, proxy-state restoration, updater trust and existing SSH host keys.
 - **Remaining runtime work.** The outstanding system scenarios need a disposable Linux TUN-capable host and Windows VM. Android needs its app path and a device or emulator. QUERY_ALL_PACKAGES becomes a design decision if the Android implementation uses or proposes it.
 
-**Phase 3:** Fixes and per-fix verification are pending report approval. The supplied server’s 503 root cause and real TUN leak behavior remain open.
+**At audit time**, fixes and per-fix verification were pending report approval. The supplied server’s 503 root cause and real TUN leak behavior remain open.

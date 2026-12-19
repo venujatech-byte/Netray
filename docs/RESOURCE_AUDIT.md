@@ -13,7 +13,7 @@ native-platform soak test or a measured CPU/RSS benchmark.
 | One failed periodic HTTP probe changed a live tunnel to reconnecting. | Removed the 10-second background probe subscription and duplicate retry probes on both platforms. Manual ping remains. |
 | DNS success or any success log could mark an unverified tunnel connected. | Only the explicit verified-ready event (or SSH authentication event) changes readiness. Late readiness cannot undo Disconnect. |
 | Three request errors could trigger recovery even with a live core. | Recovery starts only after the worker reports that it has exited and completed cleanup. |
-| A failed startup HTTP check killed the core and removed routes. | Keep the existing core and retry initial verification after a 30-second delay. Verification stops after its first success. Disconnect remains cancellable during verification. |
+| A failed startup HTTP check killed the core and removed routes. | Keep the existing core and stop after success or four HTTPS attempts. Disconnect remains cancellable during verification. |
 | Linux's supervisor waited for stdin EOF even when Xray had died. | Wait for the core and watch parent EOF concurrently, without polling. Preserve the exit status and reap the owned core on shutdown. |
 | Windows cleanup killed all processes named `xray.exe`, including other applications' cores and latency probes. | Remove global taskkill calls and use the owned child handle and `kill_on_drop`. Remove the destructive test of global cleanup. |
 | Reconnect scheduling pretended a stopped worker was still active. | Preserve actual worker state, retry only when it is stopped, retain retry limits, and cancel queued retries when the setting is disabled. |
@@ -34,7 +34,7 @@ callers; dropping GUI/network features without platform measurements would risk 
 - Both apps wait for the exact final supervisor event before releasing a worker.
   A startup warning containing “offline” cannot schedule another worker. Only the
   worker performs startup verification. Manual Ping updates latency independently.
-- The HTTP check requires a 204 status on an HTTP/1.0 or HTTP/1.1 status line.
+- Manual Ping requires a 204 status on an HTTP/1.0 or HTTP/1.1 status line.
   Non-UTF-8 bytes in unrelated header values no longer invalidate a response.
 - Linux validation and Windows startup pass JSON over stdin. Linux startup flushes
   its private configuration before launch. The supervisor owns the core and relies
@@ -57,8 +57,8 @@ while its remote server or network is unavailable.
 
 The connected indicator records successful initial verification; it is not a continuous
 reachability guarantee. Manual Ping refreshes the displayed latency. Initial verification
-still depends on the existing HTTP 204 endpoint and can remain pending if that endpoint
-is blocked even when other destinations work.
+alternates between two HTTPS endpoints. If both are blocked, the core can remain active
+with an unverified status.
 
 ## Validation
 
