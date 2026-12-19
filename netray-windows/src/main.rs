@@ -2191,7 +2191,7 @@ impl NetrayApp {
                     self.error_notification = None;
                     self.refresh_status_badge();
                 }
-                let stopped = entry.source == "Supervisor" && entry.message.contains("offline");
+                let stopped = entry.source == "Supervisor" && entry.message == "Tunnel is offline.";
                 let was_active = self.worker_active;
                 if stopped && was_active && !self.user_stopped {
                     self.connection_error = true;
@@ -5965,6 +5965,11 @@ mod performance_tests {
         let (mut app, _) = NetrayApp::from_saved(storage::AppData::default());
         app.notify_connection_drops = false;
         app.worker_active = true;
+        let _ = app.update_message(Message::NewLog(LogEntry::new(
+            "Supervisor", "Connection not yet verified: network offline", LogLevel::Warn,
+        )));
+        assert!(app.worker_active);
+        assert_eq!(app.reconnect_attempts, 0);
         let _ = app.update_message(Message::NewLog(LogEntry::new("DNS", "resolved", LogLevel::Success)));
         assert!(!app.is_running, "DNS success is not tunnel readiness");
         let _ = app.update_message(Message::NewLog(LogEntry::new("Supervisor", "Tunnel ready · HTTP 204 through proxy in 64 ms.", LogLevel::Success)));
