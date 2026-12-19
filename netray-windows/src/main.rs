@@ -702,6 +702,7 @@ pub struct NetrayApp {
     pub allow_insecure_tls: bool,
     pub ipv6_enabled: bool,
     pub bypass_lan: bool,
+    pub override_dns: bool,
     pub dns_servers: String,
     pub user_stopped: bool,
     pub reconnect_attempts: u32,
@@ -855,6 +856,7 @@ pub enum Message {
     ToggleLogsEnabled(bool),
     ToggleAllowInsecureTls(bool),
     ToggleIpv6(bool),
+    ToggleDnsOverride(bool),
     ToggleBypassLan(bool),
     DnsServersChanged(String),
 
@@ -980,6 +982,7 @@ impl NetrayApp {
             allow_insecure_tls: saved.allow_insecure_tls,
             ipv6_enabled: saved.ipv6_enabled,
             bypass_lan: saved.bypass_lan,
+            override_dns: saved.override_dns,
             dns_servers: saved.dns_servers,
             user_stopped: false,
             reconnect_attempts: 0,
@@ -1161,6 +1164,7 @@ impl NetrayApp {
             allow_insecure_tls: self.allow_insecure_tls,
             ipv6_enabled: self.ipv6_enabled,
             bypass_lan: self.bypass_lan,
+            override_dns: self.override_dns,
             dns_servers: &self.dns_servers,
             auto_check_updates: self.auto_check_updates,
             logs_enabled: self.logs_enabled,
@@ -1496,12 +1500,15 @@ impl NetrayApp {
                                 .saturating_add(1)
                         });
                     let allow_insecure_tls = self.allow_insecure_tls;
+                    let dns = self.dns_servers.clone();
+                    let ipv6 = self.ipv6_enabled;
+                    let override_dns = self.override_dns;
                     Task::perform(
                         async move {
                             if let Some(port) = local_proxy {
                                 v2ray::ping_local_http_proxy(port).await
                             } else {
-                                v2ray::ping_profile(&config, allow_insecure_tls).await
+                                v2ray::ping_profile(&config, allow_insecure_tls, &dns, ipv6, override_dns).await
                             }
                         },
                         move |result| Message::PingFinished(id.clone(), result),
@@ -2420,6 +2427,12 @@ impl NetrayApp {
                 self.save_current_state();
                 Task::none()
             }
+            Message::ToggleDnsOverride(enabled) => {
+                if self.config_locked() { return Task::none(); }
+                self.override_dns = enabled;
+                self.save_current_state();
+                Task::none()
+            }
             Message::DnsServersChanged(value) => {
                 if self.config_locked() { return Task::none(); }
                 self.dns_servers = value;
@@ -2718,6 +2731,7 @@ impl NetrayApp {
                         allow_insecure_tls: self.allow_insecure_tls,
             ipv6_enabled: self.ipv6_enabled,
             bypass_lan: self.bypass_lan,
+                            override_dns: self.override_dns,
                             dns_servers: self.dns_servers.clone(),
                     };
 
@@ -4891,6 +4905,7 @@ impl NetrayApp {
             modern_text_input("1.1.1.1, 8.8.8.8", &self.dns_servers, is_dark_active)
                 .style(move |_, status| settings_ui::input(is_dark_active, status))
                 .on_input_maybe((!locked).then_some(Message::DnsServersChanged)),
+            settings_ui::switch_row("Override profile DNS", "Use these IPs even when the profile supplies DNS servers.", self.override_dns, !locked, Message::ToggleDnsOverride, is_dark_active),
             settings_ui::switch_row("Bypass local network", "Connect directly to devices on your local network.", self.bypass_lan, !locked, Message::ToggleBypassLan, is_dark_active),
             settings_ui::switch_row("Enable IPv6", "When off, IPv6 traffic is blocked.", self.ipv6_enabled, !locked, Message::ToggleIpv6, is_dark_active),
             settings_ui::switch_row("Allow insecure TLS", "Skip server certificate verification. This permits interception.", self.allow_insecure_tls, !self.is_running && !self.worker_active, Message::ToggleAllowInsecureTls, is_dark_active),

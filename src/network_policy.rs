@@ -53,7 +53,7 @@ pub fn apply_lan_policy(config: &mut Value, enabled: bool) {
     }
 }
 
-pub fn apply_dns_policy(config: &mut Value, raw: &str, ipv6: bool) -> Result<(), String> {
+pub fn apply_dns_policy(config: &mut Value, raw: &str, ipv6: bool, override_dns: bool) -> Result<(), String> {
     if !config.is_object() { return Err("Xray config must be an object.".into()); }
     if !config["outbounds"].is_array() { return Err("Xray outbounds must be an array.".into()); }
     for key in ["dns", "routing"] {
@@ -62,6 +62,14 @@ pub fn apply_dns_policy(config: &mut Value, raw: &str, ipv6: bool) -> Result<(),
     }
     if config["routing"]["rules"].is_null() { config["routing"]["rules"] = json!([]); }
     if !config["routing"]["rules"].is_array() { return Err("Xray routing rules must be an array.".into()); }
+    let dns = &mut config["dns"];
+    if dns.get("servers").is_some_and(|s| !s.is_array()) {
+        return Err("Xray DNS servers must be an array.".into());
+    }
+    if !ipv6 { dns["queryStrategy"] = json!("UseIPv4"); }
+    if !override_dns && dns["servers"].as_array().is_some_and(|servers| !servers.is_empty()) {
+        return Ok(());
+    }
     let mut servers = Vec::new();
     for part in raw.split(|c: char| c == ',' || c.is_whitespace()).filter(|s| !s.is_empty()) {
         let address: std::net::IpAddr = part.parse().map_err(|_| format!("Invalid DNS server IP address: {part}"))?;
@@ -71,14 +79,28 @@ pub fn apply_dns_policy(config: &mut Value, raw: &str, ipv6: bool) -> Result<(),
         if !servers.contains(&value) { servers.push(value); }
     }
     if servers.is_empty() { return Err("Enter at least one usable DNS server IP address.".into()); }
-    config["dns"]["servers"] = json!(servers);
-    config["dns"]["queryStrategy"] = json!(if ipv6 { "UseIP" } else { "UseIPv4" });
+    dns["servers"] = json!(servers);
+    if override_dns || dns["queryStrategy"].is_null() {
+        dns["queryStrategy"] = json!(if ipv6 { "UseIP" } else { "UseIPv4" });
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn profile_dns_wins_until_override() {
+        let profile = json!({"servers":[{"address":"https://example.org/dns-query","domains":["domain:example.org"]}],"queryStrategy":"UseIPv6","hosts":{"internal":"192.0.2.1"}});
+        let mut config = json!({"outbounds":[],"dns":profile});
+        apply_dns_policy(&mut config, "1.1.1.1", true, false).unwrap();
+        assert_eq!(config["dns"], profile);
+        apply_dns_policy(&mut config, "1.1.1.1", true, true).unwrap();
+        assert_eq!(config["dns"]["servers"], json!(["1.1.1.1"]));
+        assert_eq!(config["dns"]["hosts"], profile["hosts"]);
+        assert_eq!(config["dns"]["queryStrategy"], "UseIP");
+    }
+
     #[test]
     fn imports_require_local_listeners() {
         let mut config = json!({"inbounds":[{"protocol":"tun"},{"protocol":"socks"}]});
@@ -106,9 +128,9 @@ mod tests {
     #[test]
     fn dns_validation_and_ipv6_filtering() {
         let mut config = json!({"outbounds":[]});
-        assert!(apply_dns_policy(&mut config, "invalid", true).is_err());
-        assert!(apply_dns_policy(&mut config, "2606:4700:4700::1111", false).is_err());
-        apply_dns_policy(&mut config, "1.1.1.1, 1.1.1.1, 2606:4700:4700::1111", false).unwrap();
+        assert!(apply_dns_policy(&mut config, "invalid", true, false).is_err());
+        assert!(apply_dns_policy(&mut config, "2606:4700:4700::1111", false, false).is_err());
+        apply_dns_policy(&mut config, "1.1.1.1, 1.1.1.1, 2606:4700:4700::1111", false, false).unwrap();
         assert_eq!(config["dns"]["servers"], json!(["1.1.1.1"]));
         assert_eq!(config["dns"]["queryStrategy"], "UseIPv4");
     }

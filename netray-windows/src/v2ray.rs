@@ -555,15 +555,11 @@ pub async fn wait_for_http_proxy(port: u16) -> Result<u128, String> {
     latency::wait_for_http_proxy(port).await
 }
 
-pub async fn ping_profile(raw: &str, allow_insecure_tls: bool) -> Result<u128, String> {
+pub async fn ping_profile(raw: &str, allow_insecure_tls: bool, dns: &str, ipv6: bool, override_dns: bool) -> Result<u128, String> {
     let normalized = parse_and_generate_xray_config(raw, 10808, 10809, false)?;
     let mut config: Value =
         serde_json::from_str(&normalized).map_err(|e| format!("Invalid Xray config: {e}"))?;
-    config["dns"] = json!({
-        "servers": ["https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query"],
-        "queryStrategy": "UseIPv4",
-        "hosts": {}
-    });
+    apply_dns_policy(&mut config, dns, ipv6, override_dns)?;
     apply_tls_policy(&mut config, allow_insecure_tls);
     pin_proxy_dns(&mut config).await?;
     latency::measure(&find_xray_binary()?, config).await
@@ -1260,12 +1256,7 @@ fn configure_tun(
         .as_object_mut()
         .ok_or("Xray config must be a JSON object.")?
         .entry("dns")
-        .or_insert_with(
-            || json!({
-                "servers": ["https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query"],
-                "queryStrategy": "UseIPv4"
-            }),
-        );
+        .or_insert_with(|| json!({}));
     if !dns.is_object() {
         return Err("Xray DNS config must be an object for TUN mode.".to_owned());
     }
@@ -1275,13 +1266,6 @@ fn configure_tun(
     {
         return Err("Xray DNS servers must be an array for TUN mode.".to_owned());
     }
-    if dns["servers"].as_array().map_or(true, Vec::is_empty) {
-        dns["servers"] = json!(["https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query"]);
-    }
-    if dns.get("queryStrategy").is_none() {
-        dns["queryStrategy"] = json!("UseIPv4");
-    }
-
     let outbounds = config
         .get_mut("outbounds")
         .and_then(Value::as_array_mut)
